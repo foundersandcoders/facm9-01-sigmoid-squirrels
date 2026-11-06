@@ -1,0 +1,5 @@
+// Import for side effects: each spec registers its unit. New unit = new spec file + one line here.
+import "./TaskTable.verify";
+import "./NewTaskForm.verify";
+import "./ScreenshotGallery.verify";
+import "./FeedbackPanel.verify";

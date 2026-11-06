@@ -1,0 +1,87 @@
+/** Request/response contracts for the factory API. Validated on the server, typed on the client. */
+import { z } from "zod";
+import { TASK_STATUSES } from "./lifecycle";
+
+export const TaskStatusSchema = z.enum(TASK_STATUSES);
+
+export const CreateTaskInput = z.object({
+  title: z.string().trim().min(1, "Title is required").max(200),
+  description: z.string().trim().max(5000).default(""),
+});
+export type CreateTaskInput = z.input<typeof CreateTaskInput>;
+
+export const FeedbackInput = z
+  .object({
+    decision: z.enum(["approve", "request_changes", "comment"]),
+    comment: z.string().trim().max(5000).default(""),
+    artifactId: z.string().nullish(),
+  })
+  .refine((f) => f.decision === "approve" || f.comment.length > 0, {
+    message: "A comment is required unless approving",
+    path: ["comment"],
+  });
+export type FeedbackInput = z.input<typeof FeedbackInput>;
+
+export const ArtifactInput = z.object({
+  kind: z.enum(["screenshot", "trace", "diff", "report"]),
+  /** Path relative to the artifact root, e.g. "screenshots/TaskBoard--seeded.png". */
+  path: z.string().min(1).refine((p) => !p.startsWith("/") && !p.split("/").includes(".."), "must be a relative path inside the artifact root"),
+  label: z.string().default(""),
+});
+export type ArtifactInput = z.input<typeof ArtifactInput>;
+
+export interface TaskSummary {
+  id: string;
+  title: string;
+  status: z.infer<typeof TaskStatusSchema>;
+  screenshotCount: number;
+  updatedAt: string;
+}
+
+export interface Task extends TaskSummary {
+  description: string;
+  createdAt: string;
+}
+
+export interface Artifact {
+  id: string;
+  taskId: string;
+  kind: ArtifactInput["kind"];
+  path: string;
+  /** URL the dashboard can load it from. */
+  url: string;
+  label: string;
+  createdAt: string;
+}
+
+export interface Feedback {
+  id: string;
+  taskId: string;
+  decision: z.infer<typeof FeedbackInput>["decision"];
+  comment: string;
+  artifactId: string | null;
+  createdAt: string;
+}
+
+export interface TaskEvent {
+  id: number;
+  type: string;
+  payload: Record<string, unknown>;
+  ts: string;
+}
+
+export interface TaskDetail {
+  task: Task;
+  artifacts: Artifact[];
+  feedback: Feedback[];
+  events: TaskEvent[];
+}
+
+export interface Learning {
+  id: string;
+  sourceTaskId: string;
+  source: string;
+  summary: string;
+  status: string;
+  createdAt: string;
+}
