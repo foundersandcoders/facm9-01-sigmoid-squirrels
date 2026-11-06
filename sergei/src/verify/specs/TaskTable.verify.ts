@@ -13,7 +13,7 @@ registerUnit<TaskTableProps>({
   kind: "component",
   render: (props) => createElement(TaskTable, props),
   propsSchema: z.object({
-    tasks: z.array(z.object({ id: z.string(), title: z.string().min(1), status: TaskStatusSchema, screenshotCount: z.number().int().nonnegative(), updatedAt: z.string() })),
+    tasks: z.array(z.object({ id: z.string(), title: z.string().min(1), status: TaskStatusSchema, autonomy: z.enum(["supervised", "signoff", "autonomous"]), screenshotCount: z.number().int().nonnegative(), updatedAt: z.string() })),
   }),
   fixtures: [
     {
@@ -25,6 +25,8 @@ registerUnit<TaskTableProps>({
           task("b", "Fix nav overflow", "implementing"),
           task("c", "Scope billing", "awaiting_scope_approval"),
           task("d", "Write README", "done", 1),
+          task("e", "Tidy spacing", "reviewing", 0, "autonomous"),
+          task("f", "Fix typo", "browser_verifying", 0, "signoff"),
         ],
       },
     },
@@ -37,6 +39,15 @@ registerUnit<TaskTableProps>({
     },
   ],
   invariants: [
+    {
+      id: "autonomy-badges",
+      description: "Non-supervised tasks show their autonomy; supervised ones don't",
+      check: ({ root, props }) => {
+        const badges = Array.from(root.querySelectorAll<HTMLElement>(".autonomy-badge")).map((b) => b.dataset.mode);
+        const expected = props.tasks.filter((t) => t.autonomy !== "supervised").map((t) => t.autonomy);
+        return badges.join() === expected.join() || `badges=${badges} expected=${expected}`;
+      },
+    },
     {
       id: "rows-match-count",
       description: "One row per task",

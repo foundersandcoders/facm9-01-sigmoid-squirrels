@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import type { FeedbackInput, TaskDetail } from "../../../shared/api";
 import { api } from "../api";
+import { AUTONOMY_INFO, type Autonomy } from "../../../shared/lifecycle";
+import type { RiskPolicy } from "../../../shared/risk";
+import { AutonomyPicker } from "../components/AutonomyPicker";
 import { FeedbackPanel } from "../components/FeedbackPanel";
 import { PipelineProgress } from "../components/PipelineProgress";
 import { ScreenshotGallery } from "../components/ScreenshotGallery";
@@ -14,6 +17,31 @@ export function TaskPage({ id }: { id: string }) {
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
+  const [policy, setPolicy] = useState<RiskPolicy | null>(null);
+  const [autonomyError, setAutonomyError] = useState<string | null>(null);
+  const [savingAutonomy, setSavingAutonomy] = useState(false);
+  /** Shown immediately on click; cleared once saved (or rolled back on error). */
+  const [pendingAutonomy, setPendingAutonomy] = useState<Autonomy | null>(null);
+
+  useEffect(() => {
+    api.getPolicy().then(setPolicy, () => setPolicy(null));
+  }, []);
+
+  async function changeAutonomy(autonomy: Autonomy) {
+    setPendingAutonomy(autonomy);
+    setSavingAutonomy(true);
+    setAutonomyError(null);
+    try {
+      const updated = await api.setAutonomy(id, autonomy);
+      setDetail((d) => (d ? { ...d, task: updated } : d));
+      load(); // refresh history
+    } catch (err) {
+      setAutonomyError(`Couldn't change autonomy: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setPendingAutonomy(null);
+      setSavingAutonomy(false);
+    }
+  }
   const [startingRun, setStartingRun] = useState(false);
 
   async function runTests() {
@@ -48,6 +76,7 @@ export function TaskPage({ id }: { id: string }) {
   if (!detail) return <p>Loading…</p>;
 
   const { task, artifacts, feedback, events } = detail;
+  const autonomy = pendingAutonomy ?? task.autonomy;
   const artifactLabel = (artifactId: string | null) => artifacts.find((a) => a.id === artifactId)?.label;
 
   return (
@@ -61,11 +90,15 @@ export function TaskPage({ id }: { id: string }) {
         </button>
       </header>
       {runError && <p role="alert" className="error">{runError}</p>}
-      <PipelineProgress status={task.status} />
+      <PipelineProgress status={task.status} autonomy={autonomy} />
       {task.description && <p className="task-page__description">{task.description}</p>}
       <div className="task-page__body">
         <ScreenshotGallery artifacts={artifacts} selectedId={selected} onSelect={setSelected} />
         <aside>
+          <section className="autonomy-panel">
+            <AutonomyPicker value={autonomy} onChange={changeAutonomy} disabled={savingAutonomy || task.status === "done"} name="task-autonomy" alwaysHuman={policy?.alwaysHuman} />
+            {autonomyError && <p role="alert" className="error">{autonomyError}</p>}
+          </section>
           <FeedbackPanel status={task.status} artifacts={artifacts} selectedArtifactId={selected} onSubmit={sendFeedback} error={feedbackError} />
           <section className="history">
             <h2>History</h2>
@@ -78,10 +111,12 @@ export function TaskPage({ id }: { id: string }) {
                 </li>
               ))}
               {events
-                .filter((e) => e.type === "status_changed")
+                .filter((e) => e.type === "status_changed" || e.type === "autonomy_changed")
                 .map((e) => (
-                  <li key={`e${e.id}`} className="history__event">
-                    Moved {String(e.payload.from).replaceAll("_", " ")} → {String(e.payload.to).replaceAll("_", " ")}{" "}
+                  <li key={`e${e.id}`} className="history__event" data-type={e.type}>
+                    {e.type === "autonomy_changed"
+                      ? `Autonomy ${AUTONOMY_INFO[e.payload.from as Autonomy]?.label ?? String(e.payload.from)} → ${AUTONOMY_INFO[e.payload.to as Autonomy]?.label ?? String(e.payload.to)}`
+                      : `Moved ${String(e.payload.from).replaceAll("_", " ")} → ${String(e.payload.to).replaceAll("_", " ")}`}{" "}
                     <time dateTime={e.ts}>{e.ts.replace("T", " ")}</time>
                   </li>
                 ))}

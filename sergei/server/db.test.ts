@@ -42,3 +42,35 @@ describe("test runs", () => {
     expect((await db.getRun(run.id))?.status).toBe("error");
   });
 });
+
+describe("migrations", () => {
+  it("adds the autonomy column to a database created before it existed", async () => {
+    const { DuckDBInstance } = await import("@duckdb/node-api");
+    const { mkdtempSync, rmSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const { tmpdir } = await import("node:os");
+    const dir = mkdtempSync(join(tmpdir(), "factory-mig-"));
+    const file = join(dir, "old.duckdb");
+    try {
+      // The original M0.5 tasks table, with one existing row.
+      const inst = await DuckDBInstance.create(file);
+      const conn = await inst.connect();
+      await conn.run(`CREATE TABLE tasks (id VARCHAR PRIMARY KEY, title VARCHAR NOT NULL, description VARCHAR NOT NULL DEFAULT '', status VARCHAR NOT NULL,
+        acceptance_criteria JSON, file_plan JSON, locked_files JSON, created_at TIMESTAMP NOT NULL DEFAULT now(), updated_at TIMESTAMP NOT NULL DEFAULT now())`);
+      await conn.run("INSERT INTO tasks (id, title, status) VALUES ('old-1', 'Legacy task', 'backlog')");
+      conn.closeSync();
+      inst.closeSync();
+
+      const migrated = await FactoryDb.open(file);
+      expect((await migrated.getTask("old-1"))?.autonomy).toBe("supervised");
+      expect((await migrated.setAutonomy("old-1", "autonomous"))?.autonomy).toBe("autonomous");
+      migrated.close();
+      // Opening again must be a no-op.
+      const again = await FactoryDb.open(file);
+      expect((await again.getTask("old-1"))?.autonomy).toBe("autonomous");
+      again.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

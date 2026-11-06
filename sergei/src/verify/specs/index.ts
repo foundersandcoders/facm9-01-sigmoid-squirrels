@@ -7,3 +7,4 @@ import "./PipelineProgress.verify";
 import "./PipelineOverview.verify";
 import "./RunTable.verify";
 import "./RunResults.verify";
+import "./AutonomyPicker.verify";

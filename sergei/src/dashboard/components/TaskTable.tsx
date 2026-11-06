@@ -1,5 +1,5 @@
 import type { TaskSummary } from "../../../shared/api";
-import { AWAITING_HUMAN } from "../../../shared/lifecycle";
+import { AUTONOMY_INFO, AWAITING_HUMAN } from "../../../shared/lifecycle";
 import { verifyAttrs } from "../../verify/core/contract";
 import { PipelineProgress } from "./PipelineProgress";
 import { StatusBadge } from "./StatusBadge";
@@ -31,12 +31,17 @@ export function TaskTable({ tasks }: TaskTableProps) {
                 <td className="task-table__title">
                   <a href={`/tasks/${encodeURIComponent(t.id)}`}>{t.title}</a>
                   {AWAITING_HUMAN.has(t.status) && <span className="needs-you">Needs you</span>}
+                  {t.autonomy !== "supervised" && (
+                    <span className="autonomy-badge" data-mode={t.autonomy}>
+                      {AUTONOMY_INFO[t.autonomy].label}
+                    </span>
+                  )}
                 </td>
                 <td>
                   <StatusBadge status={t.status} />
                 </td>
                 <td>
-                  <PipelineProgress status={t.status} compact />
+                  <PipelineProgress status={t.status} autonomy={t.autonomy} compact />
                 </td>
                 <td>{t.screenshotCount}</td>
                 <td>

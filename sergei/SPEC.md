@@ -397,16 +397,19 @@ factory/
 
 The end goal is a factory that **builds, reviews, verifies, tests and ships to staging on its own**, with humans reviewing *after* the fact rather than blocking the pipeline. The two human checkpoints (§4) become **policy-controlled gates**: a gate is auto-approved when policy and evidence allow it, and falls back to a human otherwise. Autonomy is earned from measured outcomes, not switched on wholesale.
 
-### 15.1 Autonomy levels
+### 15.1 Autonomy is chosen per task
 
-| Level | Scope review | Merge review | Ships to | Human role |
-|---|---|---|---|---|
-| **L0 – Supervised** (today) | Human | Human | – | Approves both gates |
-| **L1 – Scope only** | Human | Auto if low risk | Staging | Approves scope; reviews staging afterwards |
-| **L2 – Autonomous to staging** | Auto if low risk | Auto if low risk | Staging | Reviews after the fact; can request changes on anything shipped |
-| **L3 – Autonomous to production** (later) | Auto | Auto | Production | Watches metrics; kill switch |
+You pick, **per task**, how much the factory may do without you (dashboard: new-task form and task page; every change is recorded as an `autonomy_changed` event):
 
-The level is set per project and can be lowered per **task category** (e.g. "UI copy changes" at L2 while "auth" stays at L0).
+| Mode | Scope review | After browser verification | Ships to staging |
+|---|---|---|---|
+| **Supervised** (default) | You | You sign off | After your sign-off |
+| **Sign-off only** | Auto | **You sign off once** | After your sign-off |
+| **Fully autonomous** | Auto | Auto, *unless the change is high risk* | On its own |
+
+A fully autonomous task whose change is **high risk** (§15.2) automatically falls back to sign-off only, so the "always needs a human" rules act as a safety override, never as the main switch. The pipeline each task shows adapts to its mode: skipped gates disappear, and in sign-off mode "Merge review" becomes "Sign-off".
+
+Later, the trust ramp (§15.5) can *suggest* a mode for new tasks by category, e.g. "UI copy changes have been approved unchanged 20 times in a row: default them to fully autonomous?" Production promotion stays a human click.
 
 ### 15.2 When a gate may auto-approve
 
@@ -414,7 +417,7 @@ A gate auto-approves only if **all** of these hold. Otherwise the task waits for
 
 - **Policy allows it** for this project, category and level.
 - **Every earlier gate passed on evidence**, not on retries running out: `pnpm verify` green, locked tests untouched, no blocking review findings, every verifiable unit × fixture PASS, visual reviewer has no blocking findings.
-- **The risk classifier says low.** Deterministic rules, no LLM: diff size under a limit; no changes to sensitive paths (auth, payments, migrations, CI/deploy config, lockfiles/new dependencies, secrets); no deleted tests; no new external network calls. Reviewer severities feed in too.
+- **The risk classifier says low.** Deterministic rules, no LLM (`shared/risk.ts`), configured in **`factory.policy.json`**: a list of path patterns that always need a human, plus size limits. Deleting tests is always high risk. The starter list protects, above all, **whatever judges the work**: tests, the verification framework, Playwright/Vite/lint/TS config and the policy file itself, so an autonomous task can never pass by weakening its own checks. It also protects dependencies, auth, payments, schema changes, secrets and CI. An invalid policy file stops the server from starting rather than silently loosening anything.
 - **The scope is unambiguous**: the scoping agent reported no open questions.
 
 Every auto-approval is recorded as an event with `by: "policy"` and the reasons, and shows in the dashboard like a human decision, so it can be audited and challenged later.

@@ -1,12 +1,13 @@
 /** HTTP API for the dashboard (and, later, the orchestrator). Pure: no filesystem or ports, so it's testable in-process. */
 import { Hono } from "hono";
-import { ArtifactInput, CreateTaskInput, FeedbackInput, StartRunInput, type RunDetail } from "../shared/api";
+import { ArtifactInput, CreateTaskInput, FeedbackInput, SetAutonomyInput, StartRunInput, type RunDetail } from "../shared/api";
+import type { RiskPolicy } from "../shared/risk";
 import { nextStatusFor, statusLabel } from "../shared/lifecycle";
 import type { FactoryDb } from "./db";
 import { RunBusyError, type TestRunner } from "./runner";
 
-export function createApp(db: FactoryDb, opts: { runner?: TestRunner } = {}) {
-  const { runner } = opts;
+export function createApp(db: FactoryDb, opts: { runner?: TestRunner; policy?: RiskPolicy } = {}) {
+  const { runner, policy } = opts;
   const app = new Hono();
 
   app.onError((err, c) => {
@@ -26,6 +27,16 @@ export function createApp(db: FactoryDb, opts: { runner?: TestRunner } = {}) {
     const detail = await db.getTaskDetail(c.req.param("id"));
     return detail ? c.json(detail) : c.json({ error: "Task not found" }, 404);
   });
+
+  app.put("/api/tasks/:id/autonomy", async (c) => {
+    const parsed = SetAutonomyInput.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid input" }, 400);
+    const task = await db.setAutonomy(c.req.param("id"), parsed.data.autonomy);
+    return task ? c.json(task) : c.json({ error: "Task not found" }, 404);
+  });
+
+  /** What always needs a human, so the dashboard can explain the autonomy modes. */
+  app.get("/api/policy", (c) => (policy ? c.json(policy) : c.json({ error: "No policy loaded" }, 404)));
 
   /** Agents (via the orchestrator) register screenshots, traces and reports here. */
   app.post("/api/tasks/:id/artifacts", async (c) => {

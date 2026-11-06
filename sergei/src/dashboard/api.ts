@@ -1,5 +1,8 @@
 import type { CreateTaskInput, Feedback, FeedbackInput, RunDetail, StartRunInput, Task, TaskDetail, TaskSummary, TestRun } from "../../shared/api";
 
+import type { Autonomy } from "../../shared/lifecycle";
+import type { RiskPolicy } from "../../shared/risk";
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     ...init,
@@ -19,6 +22,9 @@ export const api = {
       method: "POST",
       body: JSON.stringify(input),
     }),
+  setAutonomy: (id: string, autonomy: Autonomy) =>
+    request<Task>(`/api/tasks/${encodeURIComponent(id)}/autonomy`, { method: "PUT", body: JSON.stringify({ autonomy }) }),
+  getPolicy: () => request<RiskPolicy>("/api/policy"),
   listRuns: () => request<TestRun[]>("/api/runs"),
   getRun: (id: string) => request<RunDetail>(`/api/runs/${encodeURIComponent(id)}`),
   startRun: (input: StartRunInput = {}) => request<TestRun>("/api/runs", { method: "POST", body: JSON.stringify(input) }),

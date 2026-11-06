@@ -1,13 +1,18 @@
 /** Request/response contracts for the factory API. Validated on the server, typed on the client. */
 import { z } from "zod";
-import { TASK_STATUSES } from "./lifecycle";
+import { AUTONOMY_MODES, TASK_STATUSES } from "./lifecycle";
 
 export const TaskStatusSchema = z.enum(TASK_STATUSES);
+
+export const AutonomySchema = z.enum(AUTONOMY_MODES);
 
 export const CreateTaskInput = z.object({
   title: z.string().trim().min(1, "Title is required").max(200),
   description: z.string().trim().max(5000).default(""),
+  autonomy: AutonomySchema.default("supervised"),
 });
+
+export const SetAutonomyInput = z.object({ autonomy: AutonomySchema });
 export type CreateTaskInput = z.input<typeof CreateTaskInput>;
 
 export const FeedbackInput = z
@@ -34,6 +39,7 @@ export interface TaskSummary {
   id: string;
   title: string;
   status: z.infer<typeof TaskStatusSchema>;
+  autonomy: z.infer<typeof AutonomySchema>;
   screenshotCount: number;
   updatedAt: string;
 }

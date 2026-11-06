@@ -16,7 +16,7 @@ if (process.argv.includes("--reset")) {
 mkdirSync(dirname(dbPath), { recursive: true });
 const db = await FactoryDb.open(dbPath);
 const task = await db.createTask(
-  { title: "Demo: verify the task board", description: "Seeded task with screenshots from the last browser run." },
+  { title: "Demo: verify the task board", description: "Seeded task with screenshots from the last browser run.", autonomy: "signoff" },
   "awaiting_merge_approval",
 );
 const shotsDir = join(artifactDir, "screenshots");
@@ -25,5 +25,6 @@ for (const file of shots) {
   await db.addArtifact(task.id, { kind: "screenshot", path: `screenshots/${file}`, label: file.replace(/\.png$/, "") });
 }
 await db.createTask({ title: "Add a learnings page to the dashboard", description: "" });
+await db.createTask({ title: "Tidy dashboard spacing", description: "Small CSS-only change.", autonomy: "autonomous" }, "implementing");
 db.close();
 console.log(`seeded task ${task.id} with ${shots.length} screenshot(s) into ${dbPath}`);

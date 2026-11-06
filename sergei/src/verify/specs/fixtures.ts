@@ -16,10 +16,17 @@ export const shot = (id: string, label: string, color = "#dde6f3"): Artifact => 
 
 export const shots: Artifact[] = [shot("s1", "AC-1 before", "#f3e1dd"), shot("s2", "AC-1 after"), shot("s3", "AC-2 after", "#e1f3dd")];
 
-export const task = (id: string, title: string, status: TaskSummary["status"], screenshotCount = 0): TaskSummary => ({
+export const task = (
+  id: string,
+  title: string,
+  status: TaskSummary["status"],
+  screenshotCount = 0,
+  autonomy: TaskSummary["autonomy"] = "supervised",
+): TaskSummary => ({
   id,
   title,
   status,
+  autonomy,
   screenshotCount,
   updatedAt: "2026-11-06T10:00:00",
 });

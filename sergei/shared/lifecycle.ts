@@ -91,8 +91,49 @@ export interface PipelinePosition {
   next: Stage | null;
 }
 
-export function pipelinePosition(status: TaskStatus): PipelinePosition {
-  const index = PIPELINE.findIndex((s) => s.status === status);
-  if (index === -1) return { index: -1, total: PIPELINE.length, stage: ESCALATED_STAGE, next: PIPELINE[0] ?? null };
-  return { index, total: PIPELINE.length, stage: PIPELINE[index]!, next: PIPELINE[index + 1] ?? null };
+export function pipelinePosition(status: TaskStatus, mode: Autonomy = "supervised"): PipelinePosition {
+  const stages = pipelineFor(mode, status);
+  const index = stages.findIndex((s) => s.status === status);
+  if (index === -1) return { index: -1, total: stages.length, stage: ESCALATED_STAGE, next: stages[0] ?? null };
+  return { index, total: stages.length, stage: stages[index]!, next: stages[index + 1] ?? null };
+}
+
+/* ------------------------------ Autonomy ------------------------------ */
+
+/** Chosen per task: how much the factory may do without a human. */
+export const AUTONOMY_MODES = ["supervised", "signoff", "autonomous"] as const;
+export type Autonomy = (typeof AUTONOMY_MODES)[number];
+
+export const AUTONOMY_INFO: Record<Autonomy, { label: string; summary: string }> = {
+  supervised: { label: "Supervised", summary: "You approve the scope, then sign off after browser verification." },
+  signoff: { label: "Sign-off only", summary: "Runs on its own; you sign off once, after browser verification." },
+  autonomous: {
+    label: "Fully autonomous",
+    summary: "Ships to staging without review, unless the change touches code that always needs a human.",
+  },
+};
+
+/** The human gates a task in this mode must stop at. */
+export function humanGates(mode: Autonomy): ReadonlySet<TaskStatus> {
+  if (mode === "supervised") return new Set(["awaiting_scope_approval", "awaiting_merge_approval"]);
+  if (mode === "signoff") return new Set(["awaiting_merge_approval"]);
+  return new Set();
+}
+
+/**
+ * Autonomous tasks whose change is high risk fall back to a sign-off (SPEC §15.2);
+ * the other modes already include one.
+ */
+export function effectiveAutonomy(mode: Autonomy, risk: "low" | "high" | null): Autonomy {
+  return mode === "autonomous" && risk === "high" ? "signoff" : mode;
+}
+
+/** The pipeline as a task in this mode experiences it: skipped human gates are removed. */
+export function pipelineFor(mode: Autonomy, current?: TaskStatus): Stage[] {
+  const gates = humanGates(mode);
+  return PIPELINE.filter((s) => s.actor !== "human" || gates.has(s.status) || s.status === current).map((s) =>
+    mode === "signoff" && s.status === "awaiting_merge_approval"
+      ? { ...s, label: "Sign-off", doing: "Watch the browser verification, then sign off or request changes" }
+      : s,
+  );
 }

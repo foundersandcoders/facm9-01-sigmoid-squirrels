@@ -1,20 +1,23 @@
-import { PIPELINE, pipelinePosition, type Actor, type TaskStatus } from "../../../shared/lifecycle";
+import { pipelineFor, pipelinePosition, type Actor, type Autonomy, type TaskStatus } from "../../../shared/lifecycle";
 import { verifyAttrs } from "../../verify/core/contract";
 
 const WHO: Record<Actor, string> = { agent: "an agent", human: "you", system: "the factory" };
 
 export interface PipelineProgressProps {
   status: TaskStatus;
+  /** Skipped human gates are left out of the pipeline. */
+  autonomy?: Autonomy;
   /** One-line version for tables. */
   compact?: boolean;
 }
 
 /** Where a task is in the pipeline, who is acting on it, and what comes next. */
-export function PipelineProgress({ status, compact = false }: PipelineProgressProps) {
-  const { index, total, stage, next } = pipelinePosition(status);
+export function PipelineProgress({ status, autonomy = "supervised", compact = false }: PipelineProgressProps) {
+  const { index, total, stage, next } = pipelinePosition(status, autonomy);
+  const stages = pipelineFor(autonomy, status);
   const escalated = index === -1;
   const step = escalated ? 0 : index + 1;
-  const attrs = verifyAttrs({ unit: "PipelineProgress", status, step, total, actor: stage.actor, next: next?.status ?? "" });
+  const attrs = verifyAttrs({ unit: "PipelineProgress", status, autonomy, step, total, actor: stage.actor, next: next?.status ?? "" });
 
   if (compact) {
     return (
@@ -31,7 +34,7 @@ export function PipelineProgress({ status, compact = false }: PipelineProgressPr
   return (
     <section className="pipeline" {...attrs} aria-label="Pipeline progress">
       <ol className="pipeline__steps">
-        {PIPELINE.map((s, i) => {
+        {stages.map((s, i) => {
           const state = escalated ? "upcoming" : i < index ? "done" : i === index ? "current" : "upcoming";
           return (
             <li key={s.status} data-state={state} data-actor={s.actor} aria-current={state === "current" ? "step" : undefined}>

@@ -6,7 +6,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { DuckDBInstance, type DuckDBConnection } from "@duckdb/node-api";
 import type { Artifact, ArtifactInput, Feedback, Learning, RunStatus, RunSummary, Task, TaskDetail, TaskEvent, TaskSummary, TestResult, TestRun } from "../shared/api";
 import { artifactUrl } from "./report";
-import type { Decision, TaskStatus } from "../shared/lifecycle";
+import type { Autonomy, Decision, TaskStatus } from "../shared/lifecycle";
 
 const SCHEMA = `
 CREATE SEQUENCE IF NOT EXISTS event_seq;
@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   created_at TIMESTAMP NOT NULL DEFAULT now(),
   updated_at TIMESTAMP NOT NULL DEFAULT now()
 );
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS autonomy VARCHAR DEFAULT 'supervised';
 CREATE TABLE IF NOT EXISTS events (
   id BIGINT PRIMARY KEY DEFAULT nextval('event_seq'),
   task_id VARCHAR,
@@ -135,11 +136,12 @@ export class FactoryDb {
     await this.exec("INSERT INTO events (task_id, type, payload) VALUES ($1, $2, $3)", [taskId, type, JSON.stringify(payload)]);
   }
 
-  async createTask(input: { title: string; description: string }, status: TaskStatus = "backlog"): Promise<Task> {
+  async createTask(input: { title: string; description: string; autonomy?: Autonomy }, status: TaskStatus = "backlog"): Promise<Task> {
     const id = crypto.randomUUID();
+    const autonomy = input.autonomy ?? "supervised";
     await this.tx(async () => {
-      await this.exec("INSERT INTO tasks (id, title, description, status) VALUES ($1, $2, $3, $4)", [id, input.title, input.description, status]);
-      await this.event(id, "task_created", { title: input.title, status });
+      await this.exec("INSERT INTO tasks (id, title, description, status, autonomy) VALUES ($1, $2, $3, $4, $5)", [id, input.title, input.description, status, autonomy]);
+      await this.event(id, "task_created", { title: input.title, status, autonomy });
     });
     const task = await this.getTask(id);
     if (!task) throw new Error(`task ${id} vanished after insert`);
@@ -148,7 +150,7 @@ export class FactoryDb {
 
   async listTasks(): Promise<TaskSummary[]> {
     const rows = await this.all(`
-      SELECT t.id, t.title, t.status, strftime(t.updated_at, '%Y-%m-%dT%H:%M:%S') AS updated_at,
+      SELECT t.id, t.title, t.status, t.autonomy, strftime(t.updated_at, '%Y-%m-%dT%H:%M:%S') AS updated_at,
              (SELECT count(*) FROM artifacts a WHERE a.task_id = t.id AND a.kind = 'screenshot')::INTEGER AS screenshot_count
       FROM tasks t ORDER BY t.updated_at DESC, t.created_at DESC`);
     return rows.map(toSummary);
@@ -189,6 +191,19 @@ export class FactoryDb {
     });
     const [row] = await this.all("SELECT * REPLACE (strftime(created_at, '%Y-%m-%dT%H:%M:%S') AS created_at) FROM artifacts WHERE id = $1", [id]);
     return toArtifact(row!);
+  }
+
+  /** Change how much the factory may do on this task without a human. */
+  async setAutonomy(taskId: string, autonomy: Autonomy): Promise<Task | null> {
+    const task = await this.getTask(taskId);
+    if (!task) return null;
+    if (task.autonomy !== autonomy) {
+      await this.tx(async () => {
+        await this.exec("UPDATE tasks SET autonomy = $1, updated_at = now() WHERE id = $2", [autonomy, taskId]);
+        await this.event(taskId, "autonomy_changed", { from: task.autonomy, to: autonomy, by: "human" });
+      });
+    }
+    return this.getTask(taskId);
   }
 
   async artifactBelongsTo(artifactId: string, taskId: string): Promise<boolean> {
@@ -305,6 +320,7 @@ function toSummary(r: Row): TaskSummary {
     id: String(r.id),
     title: String(r.title),
     status: r.status as TaskStatus,
+    autonomy: (r.autonomy ?? "supervised") as Autonomy,
     screenshotCount: Number(r.screenshot_count ?? 0),
     updatedAt: String(r.updated_at),
   };

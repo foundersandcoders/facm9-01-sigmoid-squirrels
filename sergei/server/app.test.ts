@@ -136,3 +136,26 @@ describe("timestamps", () => {
     }
   });
 });
+
+describe("autonomy", () => {
+  it("defaults to supervised and can be chosen at creation", async () => {
+    const a = (await (await post("/api/tasks", { title: "A" })).json()) as Task;
+    const b = (await (await post("/api/tasks", { title: "B", autonomy: "autonomous" })).json()) as Task;
+    expect([a.autonomy, b.autonomy]).toEqual(["supervised", "autonomous"]);
+  });
+
+  it("can be changed per task, and the change is recorded", async () => {
+    const task = await db.createTask({ title: "x", description: "" });
+    const put = (body: unknown) => app.request(`/api/tasks/${task.id}/autonomy`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    expect(((await (await put({ autonomy: "signoff" })).json()) as Task).autonomy).toBe("signoff");
+    expect((await put({ autonomy: "yolo" })).status).toBe(400);
+    const detail = (await (await app.request(`/api/tasks/${task.id}`)).json()) as TaskDetail;
+    expect(detail.events.at(-1)).toMatchObject({ type: "autonomy_changed", payload: { from: "supervised", to: "signoff", by: "human" } });
+  });
+
+  it("404s for an unknown task", async () => {
+    const res = await app.request("/api/tasks/nope/autonomy", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ autonomy: "signoff" }) });
+    expect(res.status).toBe(404);
+  });
+
+});

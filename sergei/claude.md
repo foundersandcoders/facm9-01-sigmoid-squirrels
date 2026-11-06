@@ -33,7 +33,8 @@ pnpm e2e          # playwright (headless chromium); screenshots land in artifact
 4. **BLOCKED ≠ FAIL.** BLOCKED means "couldn't observe" (e.g. an `act` selector didn't match). Fix the fixture, don't ignore it.
 5. **Add a new kind of check as a verifier** in `src/verify/verifiers/` (one file + one line in `index.ts`), not inside components.
 6. **API input is validated with the zod schemas in `shared/api.ts`.** Status changes go through `DECISION_TRANSITIONS` in `shared/lifecycle.ts`, never ad-hoc updates.
-7. TypeScript is `strict` with `noUncheckedIndexedAccess`. No `any` without an `oxlint-disable` comment explaining why.
+7. **Never loosen `factory.policy.json` as part of a task.** It decides what always needs a human; changing it always needs a human.
+8. TypeScript is `strict` with `noUncheckedIndexedAccess`. No `any` without an `oxlint-disable` comment explaining why.
 
 ## How agents verify UI
 
