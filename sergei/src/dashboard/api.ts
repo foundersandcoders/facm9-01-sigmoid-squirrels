@@ -1,4 +1,4 @@
-import type { CreateTaskInput, Feedback, FeedbackInput, Task, TaskDetail, TaskSummary } from "../../shared/api";
+import type { CreateTaskInput, Feedback, FeedbackInput, RunDetail, StartRunInput, Task, TaskDetail, TaskSummary, TestRun } from "../../shared/api";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
@@ -19,4 +19,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify(input),
     }),
+  listRuns: () => request<TestRun[]>("/api/runs"),
+  getRun: (id: string) => request<RunDetail>(`/api/runs/${encodeURIComponent(id)}`),
+  startRun: (input: StartRunInput = {}) => request<TestRun>("/api/runs", { method: "POST", body: JSON.stringify(input) }),
 };

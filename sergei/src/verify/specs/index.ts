@@ -3,3 +3,7 @@ import "./TaskTable.verify";
 import "./NewTaskForm.verify";
 import "./ScreenshotGallery.verify";
 import "./FeedbackPanel.verify";
+import "./PipelineProgress.verify";
+import "./PipelineOverview.verify";
+import "./RunTable.verify";
+import "./RunResults.verify";

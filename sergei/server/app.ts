@@ -1,10 +1,12 @@
 /** HTTP API for the dashboard (and, later, the orchestrator). Pure: no filesystem or ports, so it's testable in-process. */
 import { Hono } from "hono";
-import { ArtifactInput, CreateTaskInput, FeedbackInput } from "../shared/api";
+import { ArtifactInput, CreateTaskInput, FeedbackInput, StartRunInput, type RunDetail } from "../shared/api";
 import { nextStatusFor, statusLabel } from "../shared/lifecycle";
 import type { FactoryDb } from "./db";
+import { RunBusyError, type TestRunner } from "./runner";
 
-export function createApp(db: FactoryDb) {
+export function createApp(db: FactoryDb, opts: { runner?: TestRunner } = {}) {
+  const { runner } = opts;
   const app = new Hono();
 
   app.onError((err, c) => {
@@ -51,6 +53,33 @@ export function createApp(db: FactoryDb) {
     }
     const feedback = await db.recordFeedback(task, { decision, comment, artifactId }, next);
     return c.json({ feedback, task: await db.getTask(task.id) }, 201);
+  });
+
+  /* ---------------------------- Browser test runs ---------------------------- */
+
+  app.get("/api/runs", async (c) => c.json(await db.listRuns()));
+
+  app.post("/api/runs", async (c) => {
+    if (!runner) return c.json({ error: "Test runs are not enabled on this server" }, 503);
+    const parsed = StartRunInput.safeParse((await c.req.json().catch(() => ({}))) ?? {});
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid input" }, 400);
+    const taskId = parsed.data.taskId ?? null;
+    if (taskId && !(await db.getTask(taskId))) return c.json({ error: "Task not found" }, 404);
+    try {
+      const { run } = await runner.start(taskId);
+      return c.json(run, 202);
+    } catch (err) {
+      if (err instanceof RunBusyError) return c.json({ error: err.message, runningId: err.runningId }, 409);
+      throw err;
+    }
+  });
+
+  app.get("/api/runs/:id", async (c) => {
+    const id = c.req.param("id");
+    const run = await db.getRun(id);
+    if (!run) return c.json({ error: "Run not found" }, 404);
+    const detail: RunDetail = { run, results: await db.getRunResults(id), log: runner?.readLog(id) ?? "" };
+    return c.json(detail);
   });
 
   app.get("/api/learnings", async (c) => c.json(await db.listLearnings()));

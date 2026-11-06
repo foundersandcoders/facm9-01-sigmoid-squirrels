@@ -1,6 +1,7 @@
 import type { TaskSummary } from "../../../shared/api";
 import { AWAITING_HUMAN } from "../../../shared/lifecycle";
 import { verifyAttrs } from "../../verify/core/contract";
+import { PipelineProgress } from "./PipelineProgress";
 import { StatusBadge } from "./StatusBadge";
 
 export interface TaskTableProps {
@@ -19,6 +20,7 @@ export function TaskTable({ tasks }: TaskTableProps) {
             <tr>
               <th scope="col">Task</th>
               <th scope="col">Status</th>
+              <th scope="col">Progress</th>
               <th scope="col">Screenshots</th>
               <th scope="col">Updated</th>
             </tr>
@@ -32,6 +34,9 @@ export function TaskTable({ tasks }: TaskTableProps) {
                 </td>
                 <td>
                   <StatusBadge status={t.status} />
+                </td>
+                <td>
+                  <PipelineProgress status={t.status} compact />
                 </td>
                 <td>{t.screenshotCount}</td>
                 <td>

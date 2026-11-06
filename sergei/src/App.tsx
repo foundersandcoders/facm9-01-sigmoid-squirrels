@@ -1,7 +1,15 @@
 import { HomePage } from "./dashboard/pages/HomePage";
+import { RunPage } from "./dashboard/pages/RunPage";
+import { RunsPage } from "./dashboard/pages/RunsPage";
 import { TaskPage } from "./dashboard/pages/TaskPage";
 import { Dashboard as VerifyDashboard } from "./verify/harness/Dashboard";
 import { UnitPage } from "./verify/harness/UnitPage";
+
+function route([section, id]: string[]) {
+  if (section === "tasks" && id) return <TaskPage id={id} />;
+  if (section === "runs") return id ? <RunPage id={id} /> : <RunsPage />;
+  return <HomePage />;
+}
 
 export function App() {
   const parts = window.location.pathname.split("/").filter(Boolean).map(decodeURIComponent);
@@ -15,9 +23,11 @@ export function App() {
     <>
       <nav className="topbar">
         <a href="/" className="topbar__brand">Software Factory</a>
+        <a href="/">Tasks</a>
+        <a href="/runs">Test runs</a>
         <a href="/verify">Verification</a>
       </nav>
-      <main>{parts[0] === "tasks" && parts[1] ? <TaskPage id={parts[1]} /> : <HomePage />}</main>
+      <main>{route(parts)}</main>
     </>
   );
 }

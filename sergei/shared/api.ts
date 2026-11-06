@@ -85,3 +85,59 @@ export interface Learning {
   status: string;
   createdAt: string;
 }
+
+/* ---------------------------- Browser test runs ---------------------------- */
+
+export type RunStatus = "running" | "passed" | "failed" | "error";
+
+export const StartRunInput = z.object({
+  /** When set, the run's screenshots are attached to this task. */
+  taskId: z.string().nullish(),
+});
+export type StartRunInput = z.input<typeof StartRunInput>;
+
+export interface RunSummary {
+  passed: number;
+  failed: number;
+  flaky: number;
+  skipped: number;
+  durationMs: number;
+}
+
+export interface TestRun {
+  id: string;
+  taskId: string | null;
+  status: RunStatus;
+  startedAt: string;
+  endedAt: string | null;
+  exitCode: number | null;
+  summary: RunSummary | null;
+  /** Playwright HTML report (includes the trace viewer), once the run has finished. */
+  reportUrl: string | null;
+}
+
+export type AttachmentKind = "screenshot" | "video" | "trace" | "other";
+
+export interface TestAttachment {
+  name: string;
+  kind: AttachmentKind;
+  /** Path relative to the artifact root. */
+  path: string;
+  url: string;
+}
+
+export interface TestResult {
+  title: string;
+  file: string;
+  status: "passed" | "failed" | "flaky" | "skipped";
+  durationMs: number;
+  error: string | null;
+  attachments: TestAttachment[];
+}
+
+export interface RunDetail {
+  run: TestRun;
+  results: TestResult[];
+  /** Tail of the runner's combined stdout/stderr. */
+  log: string;
+}

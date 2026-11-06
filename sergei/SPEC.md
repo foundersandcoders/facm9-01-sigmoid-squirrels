@@ -293,6 +293,10 @@ export default defineConfig({
 - **Traces** are kept so a human can replay exactly what the agent saw (`npx playwright show-trace`).
 - Screenshots are surfaced at the **merge approval** checkpoint so the human sees the change without running anything.
 
+### 8.3 Test runs from the dashboard
+
+The Playwright suite can be started from the dashboard (or by the orchestrator through the same API, `POST /api/runs`). The server runs it as a child process, **one run at a time** (the suite starts its own servers on fixed ports), with video and trace recording **on for every test**. Each run writes to `artifacts/runs/<run-id>/`: output log, JSON report, HTML report with Playwright's trace viewer, videos and screenshots. The dashboard polls for the live log, then shows per-test results (failures first, with the error, video and screenshots). A run started from a task attaches its screenshots to that task's gallery. Polling instead of server-sent events keeps it working through any proxy or tunnel.
+
 ## 9. Review & continuous improvement
 
 ```mermaid
@@ -369,16 +373,86 @@ factory/
 
 1. **M0 – Skeleton:** Vite + TS strict, Vitest, Oxlint, Playwright (screenshots on), `pnpm verify`, verifiable-unit framework (its example feature was later replaced by the dashboard). ✅ Done (lefthook deferred until the project has its own repo).
 2. **M0.5 – Human dashboard:** ✅ Done. Hono API + DuckDB (`tasks`, `events`, `artifacts`, `feedback`, `learnings`), dashboard to create tasks, review screenshots, and approve / request changes / comment (optionally about one screenshot). "Request changes" becomes a `human_feedback` learning automatically.
-3. **M1 – Orchestrator core:** DuckDB schema, state machine, fake agents, full unit test coverage of transitions and budgets.
-4. **M2 – First real agents:** scoping → design → test writer → implementer on a single task, sequentially.
-5. **M3 – Review & browser verification:** reviewers, browser verifier with before/after screenshots, visual reviewer, human approval checkpoints.
-6. **M4 – Parallelism:** worktrees, file-plan conflict scheduling, merge queue.
-7. **M5 – Improvement loop:** retro, learnings capture, curator, benchmark suite with old-vs-new comparison.
+3. **M0.6 – Test runs & pipeline view:** ✅ Done. Run Playwright from the dashboard with live log, videos, traces and per-test results; per-task pipeline progress (stage, who's acting, what's next) and a factory-wide pipeline overview.
+4. **M1 – Orchestrator core:** DuckDB schema, state machine, fake agents, full unit test coverage of transitions and budgets.
+5. **M2 – First real agents:** scoping → design → test writer → implementer on a single task, sequentially.
+6. **M3 – Review & browser verification:** reviewers, browser verifier with before/after screenshots, visual reviewer, human approval checkpoints.
+7. **M4 – Parallelism:** worktrees, file-plan conflict scheduling, merge queue.
+8. **M5 – Improvement loop:** retro, learnings capture, curator, benchmark suite with old-vs-new comparison.
+9. **M6 – Staging & autonomy (§15):** autonomy policy and risk classifier, auto-approval with audit trail, deploy to staging, post-deploy verification with automatic revert, kill switch and circuit breaker.
+10. **M7 – Trust ramp:** raise autonomy per category from measured outcomes; production promotion stays a human click until the data says otherwise.
 
 ## 14. Open questions
 
-- Where do humans interact — CLI, a small web dashboard (could reuse the screenshot artifacts), or GitHub PRs?
+- ~~Where do humans interact?~~ Decided: the web dashboard.
+- Where does staging live: a preview server on the team box behind a named Cloudflare tunnel + Access, or a static host (Cloudflare Pages, Netlify, Vercel)?
+- Which paths and change types are "high risk" for this codebase (the risk classifier's rule list)?
+- What approval-without-changes rate should unlock each autonomy level, and over how many tasks?
 - Default retry and cost budgets per stage?
 - Should reviewers run in parallel with each other or in sequence (cheap reviewer first)?
 - How often should the curator run — every N tasks or on a schedule?
 - Which model per agent role (e.g. a cheaper model for retro/reviewers, a stronger one for design/implementation)?
+
+## 15. Autonomy & staging deploys
+
+The end goal is a factory that **builds, reviews, verifies, tests and ships to staging on its own**, with humans reviewing *after* the fact rather than blocking the pipeline. The two human checkpoints (§4) become **policy-controlled gates**: a gate is auto-approved when policy and evidence allow it, and falls back to a human otherwise. Autonomy is earned from measured outcomes, not switched on wholesale.
+
+### 15.1 Autonomy levels
+
+| Level | Scope review | Merge review | Ships to | Human role |
+|---|---|---|---|---|
+| **L0 – Supervised** (today) | Human | Human | – | Approves both gates |
+| **L1 – Scope only** | Human | Auto if low risk | Staging | Approves scope; reviews staging afterwards |
+| **L2 – Autonomous to staging** | Auto if low risk | Auto if low risk | Staging | Reviews after the fact; can request changes on anything shipped |
+| **L3 – Autonomous to production** (later) | Auto | Auto | Production | Watches metrics; kill switch |
+
+The level is set per project and can be lowered per **task category** (e.g. "UI copy changes" at L2 while "auth" stays at L0).
+
+### 15.2 When a gate may auto-approve
+
+A gate auto-approves only if **all** of these hold. Otherwise the task waits for a human exactly as today.
+
+- **Policy allows it** for this project, category and level.
+- **Every earlier gate passed on evidence**, not on retries running out: `pnpm verify` green, locked tests untouched, no blocking review findings, every verifiable unit × fixture PASS, visual reviewer has no blocking findings.
+- **The risk classifier says low.** Deterministic rules, no LLM: diff size under a limit; no changes to sensitive paths (auth, payments, migrations, CI/deploy config, lockfiles/new dependencies, secrets); no deleted tests; no new external network calls. Reviewer severities feed in too.
+- **The scope is unambiguous**: the scoping agent reported no open questions.
+
+Every auto-approval is recorded as an event with `by: "policy"` and the reasons, and shows in the dashboard like a human decision, so it can be audited and challenged later.
+
+### 15.3 Ship flow
+
+```mermaid
+flowchart LR
+    A["All gates green<br/>+ risk: low"] --> B{"Policy allows<br/>auto-merge?"}
+    B -- no --> H["👤 Merge review<br/>in dashboard"]
+    H -- approve --> M
+    B -- yes --> M["Merge queue<br/>rebase → verify → merge"]
+    M --> D["Deploy to staging"]
+    D --> V["Post-deploy verification<br/>Playwright smoke + verify matrix<br/>against the staging URL"]
+    V -- pass --> S["✅ Shipped to staging<br/>human can review any time"]
+    V -- fail --> R["Auto-revert + redeploy<br/>reopen task with failure as a learning"]
+    S -. "👤 request changes later" .-> F["Follow-up task + learning"]
+    S -. "👤 promote" .-> P["Production (human click, for now)"]
+```
+
+New lifecycle stages: `deploying_staging` → `verifying_staging` → `done` (shipped to staging). Promotion to production stays a human action until L3.
+
+**Post-deploy verification** reuses what already exists: the same Playwright suite and `window.__verify` matrix, pointed at the staging URL via `baseURL`. A failure **automatically reverts** the merge (a revert commit, never a force-push), redeploys the previous build, and sends the task back to `implementing` with the failure recorded as a learning.
+
+### 15.4 Safety rails
+
+- **Kill switch:** one dashboard toggle pauses all autonomous transitions; in-flight work finishes its current stage and waits.
+- **Circuit breaker:** N failed staging verifications or reverts within a window automatically drops the project to L0 and alerts the team.
+- **Budgets:** daily token/cost cap and a cap on concurrent tasks, on top of the per-task budgets in §11.
+- **Least privilege:** agents still never deploy or merge themselves; only the orchestrator does, after gates pass. Staging credentials live with the orchestrator, not in agent sandboxes.
+- **Everything is reversible:** merges are reverted, not rewritten; staging deploys are versioned, so rolling back means redeploying the previous version.
+
+### 15.5 Trust ramp (how autonomy is earned)
+
+DuckDB already records every human decision. The orchestrator computes, per task category:
+
+- **Clean approval rate:** share of merge reviews approved without changes over the last N tasks.
+- **Post-ship defect rate:** follow-up "request changes" or reverts within X days of shipping.
+- **Escalation rate and cost per task.**
+
+When a category meets its thresholds (e.g. ≥ 90% clean approvals over 20 tasks and no reverts), the dashboard **proposes** raising its level, and a human confirms. If the circuit breaker trips or the defect rate rises, it drops back automatically. This turns "should we trust the factory?" into a measurement.

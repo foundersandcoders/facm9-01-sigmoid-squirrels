@@ -17,6 +17,6 @@ export default defineConfig({
   preview: { port: 4173, strictPort: true, proxy, allowedHosts },
   test: {
     environment: "jsdom",
-    include: ["src/**/*.test.{ts,tsx}", "server/**/*.test.ts"],
+    include: ["src/**/*.test.{ts,tsx}", "server/**/*.test.ts", "shared/**/*.test.ts"],
   },
 });

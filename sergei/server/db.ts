@@ -2,8 +2,10 @@
  * DuckDB storage. This process is the only writer (DuckDB allows one read-write process per file);
  * agents never touch the database. Schema follows SPEC §7, plus a `feedback` table.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { DuckDBInstance, type DuckDBConnection } from "@duckdb/node-api";
-import type { Artifact, ArtifactInput, Feedback, Learning, Task, TaskDetail, TaskEvent, TaskSummary } from "../shared/api";
+import type { Artifact, ArtifactInput, Feedback, Learning, RunStatus, RunSummary, Task, TaskDetail, TaskEvent, TaskSummary, TestResult, TestRun } from "../shared/api";
+import { artifactUrl } from "./report";
 import type { Decision, TaskStatus } from "../shared/lifecycle";
 
 const SCHEMA = `
@@ -43,6 +45,17 @@ CREATE TABLE IF NOT EXISTS feedback (
   artifact_id VARCHAR,
   created_at TIMESTAMP NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS test_runs (
+  id VARCHAR PRIMARY KEY,
+  task_id VARCHAR,
+  status VARCHAR NOT NULL,
+  started_at TIMESTAMP NOT NULL DEFAULT now(),
+  ended_at TIMESTAMP,
+  exit_code INTEGER,
+  summary JSON,
+  results JSON,
+  report_path VARCHAR
+);
 CREATE TABLE IF NOT EXISTS learnings (
   id VARCHAR PRIMARY KEY,
   source_task_id VARCHAR,
@@ -60,6 +73,21 @@ type Row = Record<string, unknown>;
 type Param = string | number | boolean | null;
 
 export class FactoryDb {
+  /**
+   * All requests share one connection, so statements from concurrent requests would otherwise
+   * interleave with each other's transactions. Every statement waits its turn; a transaction holds
+   * the turn until it commits, and statements inside it (tracked via AsyncLocalStorage) run straight through.
+   */
+  private queue: Promise<unknown> = Promise.resolve();
+  private readonly inTx = new AsyncLocalStorage<true>();
+
+  private exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.inTx.getStore()) return fn();
+    const run = this.queue.then(fn, fn);
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
   private constructor(
     private readonly instance: DuckDBInstance,
     private readonly conn: DuckDBConnection,
@@ -78,25 +106,29 @@ export class FactoryDb {
     this.instance.closeSync();
   }
 
-  private async all(sql: string, params: Param[] = []): Promise<Row[]> {
-    return (await this.conn.runAndReadAll(sql, params)).getRowObjectsJson() as Row[];
+  private all(sql: string, params: Param[] = []): Promise<Row[]> {
+    return this.exclusive(async () => (await this.conn.runAndReadAll(sql, params)).getRowObjectsJson() as Row[]);
   }
 
-  private async exec(sql: string, params: Param[] = []): Promise<void> {
-    await this.conn.run(sql, params);
+  private exec(sql: string, params: Param[] = []): Promise<void> {
+    return this.exclusive(async () => void (await this.conn.run(sql, params)));
   }
 
-  /** Run `fn` in a transaction; roll back if it throws. */
-  private async tx<T>(fn: () => Promise<T>): Promise<T> {
-    await this.exec("BEGIN TRANSACTION");
-    try {
-      const out = await fn();
-      await this.exec("COMMIT");
-      return out;
-    } catch (err) {
-      await this.exec("ROLLBACK");
-      throw err;
-    }
+  /** Run `fn` in a transaction (holding the connection exclusively); roll back if it throws. */
+  private tx<T>(fn: () => Promise<T>): Promise<T> {
+    return this.exclusive(() =>
+      this.inTx.run(true, async () => {
+        await this.conn.run("BEGIN TRANSACTION");
+        try {
+          const out = await fn();
+          await this.conn.run("COMMIT");
+          return out;
+        } catch (err) {
+          await this.conn.run("ROLLBACK");
+          throw err;
+        }
+      }),
+    );
   }
 
   private async event(taskId: string, type: string, payload: Record<string, unknown>): Promise<void> {
@@ -194,6 +226,52 @@ export class FactoryDb {
     return toFeedback(row!);
   }
 
+  /* ------------------------------ Test runs ------------------------------ */
+
+  async createRun(taskId: string | null): Promise<TestRun> {
+    const id = crypto.randomUUID();
+    await this.tx(async () => {
+      await this.exec("INSERT INTO test_runs (id, task_id, status) VALUES ($1, $2, 'running')", [id, taskId]);
+      if (taskId) await this.event(taskId, "test_run_started", { runId: id });
+    });
+    return (await this.getRun(id))!;
+  }
+
+  async finishRun(
+    id: string,
+    outcome: { status: RunStatus; exitCode: number | null; summary: RunSummary | null; results: TestResult[]; reportPath: string | null },
+  ): Promise<TestRun> {
+    await this.tx(async () => {
+      await this.exec(
+        "UPDATE test_runs SET status = $1, exit_code = $2, summary = $3, results = $4, report_path = $5, ended_at = now() WHERE id = $6",
+        [outcome.status, outcome.exitCode, outcome.summary ? JSON.stringify(outcome.summary) : null, JSON.stringify(outcome.results), outcome.reportPath, id],
+      );
+      const [row] = await this.all("SELECT task_id FROM test_runs WHERE id = $1", [id]);
+      if (row?.task_id) await this.event(String(row.task_id), "test_run_finished", { runId: id, status: outcome.status, summary: outcome.summary });
+    });
+    return (await this.getRun(id))!;
+  }
+
+  /** Runs left 'running' by a server that died can never finish; mark them as errors on startup. */
+  async failInterruptedRuns(): Promise<number> {
+    const rows = await this.all("UPDATE test_runs SET status = 'error', ended_at = now() WHERE status = 'running' RETURNING id");
+    return rows.length;
+  }
+
+  async listRuns(limit = 50): Promise<TestRun[]> {
+    return (await this.all(`SELECT * ${RUN_TIMES} FROM test_runs ORDER BY started_at DESC LIMIT ${Math.max(1, Math.floor(limit))}`)).map(toRun);
+  }
+
+  async getRun(id: string): Promise<TestRun | null> {
+    const [row] = await this.all(`SELECT * ${RUN_TIMES} FROM test_runs WHERE id = $1`, [id]);
+    return row ? toRun(row) : null;
+  }
+
+  async getRunResults(id: string): Promise<TestResult[]> {
+    const [row] = await this.all("SELECT results FROM test_runs WHERE id = $1", [id]);
+    return row?.results ? (JSON.parse(String(row.results)) as TestResult[]) : [];
+  }
+
   async listLearnings(): Promise<Learning[]> {
     const rows = await this.all("SELECT * REPLACE (strftime(created_at, '%Y-%m-%dT%H:%M:%S') AS created_at) FROM learnings ORDER BY created_at DESC");
     return rows.map((r) => ({
@@ -205,6 +283,21 @@ export class FactoryDb {
       createdAt: String(r.created_at),
     }));
   }
+}
+
+const RUN_TIMES = "REPLACE (strftime(started_at, '%Y-%m-%dT%H:%M:%S') AS started_at, strftime(ended_at, '%Y-%m-%dT%H:%M:%S') AS ended_at)";
+
+function toRun(r: Row): TestRun {
+  return {
+    id: String(r.id),
+    taskId: r.task_id == null ? null : String(r.task_id),
+    status: r.status as RunStatus,
+    startedAt: String(r.started_at),
+    endedAt: r.ended_at == null ? null : String(r.ended_at),
+    exitCode: r.exit_code == null ? null : Number(r.exit_code),
+    summary: r.summary ? (JSON.parse(String(r.summary)) as RunSummary) : null,
+    reportUrl: r.report_path ? artifactUrl(String(r.report_path)) : null,
+  };
 }
 
 function toSummary(r: Row): TaskSummary {
@@ -224,7 +317,7 @@ function toArtifact(r: Row): Artifact {
     taskId: String(r.task_id),
     kind: r.kind as Artifact["kind"],
     path,
-    url: `/artifacts/${path.split("/").map(encodeURIComponent).join("/")}`,
+    url: artifactUrl(path),
     label: String(r.label ?? ""),
     createdAt: String(r.created_at),
   };

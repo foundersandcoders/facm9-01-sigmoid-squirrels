@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { CreateTaskInput, TaskSummary } from "../../../shared/api";
 import { api } from "../api";
 import { NewTaskForm } from "../components/NewTaskForm";
+import { PipelineOverview } from "../components/PipelineOverview";
 import { TaskTable } from "../components/TaskTable";
 
 export function HomePage() {
@@ -31,6 +32,7 @@ export function HomePage() {
       <div>
         <h2>Tasks</h2>
         {loadError && <p role="alert" className="error">Couldn't load tasks: {loadError}. Is the API running (pnpm factory:server)?</p>}
+        {tasks && <PipelineOverview tasks={tasks} />}
         {tasks ? <TaskTable tasks={tasks} /> : !loadError && <p>Loading…</p>}
       </div>
     </div>
