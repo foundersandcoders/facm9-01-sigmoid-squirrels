@@ -4,7 +4,7 @@ import { ArtifactInput, CreateTaskInput, FeedbackInput, SetDefaultModelsInput, S
 import { ACTOR_HEADER, ActorSchema, type Actor } from "../shared/actor";
 import type { RiskPolicy } from "../shared/risk";
 import { afterDecision, statusLabel } from "../shared/lifecycle";
-import { DuplicateTicketError, type FactoryDb } from "./db";
+import { DuplicateTicketError, UnknownBlockerError, type FactoryDb } from "./db";
 import type { Orchestrator } from "./orchestrator";
 import { RunBusyError, type TestRunner } from "./runner";
 
@@ -37,6 +37,7 @@ export function createApp(db: FactoryDb, opts: { runner?: TestRunner; policy?: R
       return c.json(await db.createTask(parsed.data, "backlog", c.get("actor")), 201);
     } catch (err) {
       if (err instanceof DuplicateTicketError) return c.json({ error: err.message, taskId: err.taskId }, 409);
+      if (err instanceof UnknownBlockerError) return c.json({ error: err.message }, 400);
       throw err;
     }
   });

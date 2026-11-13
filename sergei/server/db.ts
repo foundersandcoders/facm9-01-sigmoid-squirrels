@@ -25,6 +25,8 @@ import type { Decision, TaskStatus } from "../shared/lifecycle";
 import { DEFAULT_PHASE_MODELS, PhaseModels, type Phase } from "../shared/models";
 import { artifactUrl } from "./report";
 
+export class UnknownBlockerError extends Error {}
+
 export class DuplicateTicketError extends Error {
   constructor(
     readonly ticketKey: string,
@@ -81,6 +83,12 @@ CREATE TABLE IF NOT EXISTS agent_runs (
   summary VARCHAR,
   started_at TIMESTAMP NOT NULL DEFAULT now(),
   ended_at TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS task_deps (
+  task_id VARCHAR NOT NULL,
+  blocked_by VARCHAR NOT NULL,
+  until VARCHAR NOT NULL DEFAULT 'merged',
+  PRIMARY KEY (task_id, blocked_by)
 );
 CREATE TABLE IF NOT EXISTS settings (
   key VARCHAR PRIMARY KEY,
@@ -207,7 +215,7 @@ export class FactoryDb {
   }
 
   async createTask(
-    input: { title: string; description: string; ticketKey?: string; phaseModels?: PhaseModels },
+    input: { title: string; description: string; ticketKey?: string; phaseModels?: PhaseModels; blockedBy?: string[] },
     status: TaskStatus = "backlog",
     by = "human",
   ): Promise<Task> {
@@ -222,7 +230,15 @@ export class FactoryDb {
       await this.exec("INSERT INTO tasks (id, title, description, status, ticket_key, phase_models) VALUES ($1, $2, $3, $4, $5, $6)", [
         id, input.title, input.description, status, ticketKey, JSON.stringify(input.phaseModels ?? {}),
       ]);
-      await this.event(id, "task_created", { title: input.title, status, ticketKey, phaseModels: input.phaseModels ?? {}, by });
+      // Blockers go in with the task, so the loop can never start it before they are stored (v2 lesson 24).
+      const blockers: string[] = [];
+      for (const ref of input.blockedBy ?? []) {
+        const [row] = await this.all("SELECT id FROM tasks WHERE id = $1 OR ticket_key = $1", [ref]);
+        if (!row) throw new UnknownBlockerError(`Unknown blocker ${ref}`);
+        if (!blockers.includes(String(row.id))) blockers.push(String(row.id));
+      }
+      for (const blocker of blockers) await this.exec("INSERT INTO task_deps (task_id, blocked_by) VALUES ($1, $2)", [id, blocker]);
+      await this.event(id, "task_created", { title: input.title, status, ticketKey, phaseModels: input.phaseModels ?? {}, blockedBy: blockers, by });
     });
     const task = await this.getTask(id);
     if (!task) throw new Error(`task ${id} vanished after insert`);
@@ -231,7 +247,7 @@ export class FactoryDb {
 
   async listTasks(): Promise<TaskSummary[]> {
     const rows = await this.all(`
-      SELECT t.id, t.title, t.ticket_key, t.status, t.attempts, t.cost_usd, strftime(t.updated_at, '%Y-%m-%dT%H:%M:%S') AS updated_at,
+      SELECT t.id, t.title, t.ticket_key, t.status, t.attempts, ${DEPS_COLUMNS}, t.cost_usd, strftime(t.updated_at, '%Y-%m-%dT%H:%M:%S') AS updated_at,
              (SELECT count(*) FROM artifacts a WHERE a.task_id = t.id AND a.kind = 'screenshot')::INTEGER AS screenshot_count
       FROM tasks t ORDER BY t.updated_at DESC, t.created_at DESC, t.id`);
     return rows.map(toSummary);
@@ -239,7 +255,7 @@ export class FactoryDb {
 
   async getTask(id: string): Promise<Task | null> {
     const [row] = await this.all(
-      `SELECT t.* REPLACE (strftime(t.created_at, '%Y-%m-%dT%H:%M:%S') AS created_at, strftime(t.updated_at, '%Y-%m-%dT%H:%M:%S') AS updated_at),
+      `SELECT t.* REPLACE (strftime(t.created_at, '%Y-%m-%dT%H:%M:%S') AS created_at, strftime(t.updated_at, '%Y-%m-%dT%H:%M:%S') AS updated_at), ${DEPS_COLUMNS},
               (SELECT count(*) FROM artifacts a WHERE a.task_id = t.id AND a.kind = 'screenshot')::INTEGER AS screenshot_count
        FROM tasks t WHERE t.id = $1`,
       [id],
@@ -306,7 +322,13 @@ export class FactoryDb {
   async taskQueue(statuses: readonly TaskStatus[]): Promise<string[]> {
     if (statuses.length === 0) return [];
     const placeholders = statuses.map((_, i) => `$${i + 1}`).join(", ");
-    const rows = await this.all(`SELECT id FROM tasks WHERE status IN (${placeholders}) ORDER BY updated_at, created_at, id`, [...statuses]);
+    // Only ready tasks: every blocker is done (merged). A blocker that escalated keeps its dependents waiting.
+    const rows = await this.all(
+      `SELECT id FROM tasks t WHERE status IN (${placeholders}) AND NOT EXISTS (
+         SELECT 1 FROM task_deps d JOIN tasks b ON b.id = d.blocked_by WHERE d.task_id = t.id AND b.status <> 'done')
+       ORDER BY updated_at, created_at, id`,
+      [...statuses],
+    );
     return rows.map((r) => String(r.id));
   }
 
@@ -517,6 +539,12 @@ export class FactoryDb {
   }
 }
 
+/** Blockers of `t` and whether it is ready: in a factory stage with every blocker done. */
+const DEPS_COLUMNS = `
+  coalesce((SELECT list(d.blocked_by ORDER BY d.blocked_by) FROM task_deps d WHERE d.task_id = t.id), []::VARCHAR[]) AS blocked_by,
+  (t.status NOT IN ('done', 'escalated') AND NOT EXISTS (
+    SELECT 1 FROM task_deps d JOIN tasks b ON b.id = d.blocked_by WHERE d.task_id = t.id AND b.status <> 'done')) AS ready`;
+
 const RUN_TIMES = "REPLACE (strftime(started_at, '%Y-%m-%dT%H:%M:%S') AS started_at, strftime(ended_at, '%Y-%m-%dT%H:%M:%S') AS ended_at)";
 
 function toRun(r: Row): TestRun {
@@ -540,6 +568,8 @@ function toSummary(r: Row): TaskSummary {
     status: r.status as TaskStatus,
     attempts: Number(r.attempts ?? 0),
     costUsd: Number(r.cost_usd ?? 0),
+    blockedBy: Array.isArray(r.blocked_by) ? (r.blocked_by as string[]) : typeof r.blocked_by === "string" ? (JSON.parse(r.blocked_by) as string[]) : [],
+    ready: Boolean(r.ready),
     screenshotCount: Number(r.screenshot_count ?? 0),
     updatedAt: String(r.updated_at),
   };

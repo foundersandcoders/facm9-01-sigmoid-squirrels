@@ -52,6 +52,7 @@ type Flags = {
   title?: string;
   description?: string;
   ticket?: string;
+  after?: string[];
   phase?: string[];
   clear?: string[];
   comment?: string;
@@ -179,12 +180,14 @@ export const COMMANDS: Record<string, Command> = {
     },
   },
   add: {
-    usage: "add --title <title> [--description <text>] [--ticket <#n>] [--phase <phase>=<model>]...",
-    summary: "Create a task in backlog (one per ticket)",
+    usage: "add (--title <title> | --ticket <#n>) [--description <text>] [--after <task or #n>]... [--phase <phase>=<model>]...",
+    summary: "Create a task in backlog (one per ticket); --after makes it wait until those tasks are merged",
     args: 0,
     run: async ({ api, flags }) => {
+      // A task made from a ticket alone is titled with the key; scoping copies the real title (v2 §4.2).
       const body = {
-        title: need(flags.title, "title"),
+        title: flags.title?.trim() ? flags.title : need(flags.ticket, "title (or --ticket)"),
+        blockedBy: flags.after ?? [],
         ...(flags.description ? { description: flags.description } : {}),
         ...(flags.ticket ? { ticketKey: flags.ticket } : {}),
         phaseModels: phaseModels(flags.phase),
@@ -220,6 +223,41 @@ export const COMMANDS: Record<string, Command> = {
         ? await api<DefaultModels>("PUT", "/api/models", { phaseModels: phaseModels(flags.phase) })
         : await api<DefaultModels>("GET", "/api/models");
       return { data: res, text: modelsText(res.phaseModels) };
+    },
+  },
+  "load-plan": {
+    usage: "load-plan <tickets.json>",
+    summary: "Create a task for every filed ticket in a plan file, in dependency order, with its blockers",
+    args: 1,
+    run: async ({ api, args }) => {
+      const { readFileSync } = await import("node:fs");
+      let plan: { tickets: Array<{ key: string; title: string; issue?: number; blockedBy: string[]; phaseModels?: Record<string, string> }> };
+      try {
+        plan = JSON.parse(readFileSync(args[0]!, "utf8")) as typeof plan;
+      } catch (error) {
+        throw usageError(`Cannot read ${args[0]}: ${(error as Error).message}`);
+      }
+      const issueOf = new Map(plan.tickets.map((t) => [t.key, t.issue]));
+      const done = new Set<string>();
+      const created: Array<{ key: string; ticket: string; id: string | null; status: "created" | "exists" }> = [];
+      // Blockers first, so each task names tasks that already exist.
+      while (done.size < plan.tickets.length) {
+        const next = plan.tickets.find((t) => !done.has(t.key) && t.blockedBy.every((b) => done.has(b) || !issueOf.has(b)));
+        if (!next) throw usageError("The plan's blockers form a cycle");
+        done.add(next.key);
+        if (!next.issue) throw usageError(`${next.key} has no issue number; file the plan first`);
+        const ticket = `#${next.issue}`;
+        const blockedBy = next.blockedBy.map((k) => issueOf.get(k)).filter((n): n is number => Boolean(n)).map((n) => `#${n}`);
+        try {
+          const task = await api<Task>("POST", "/api/tasks", { title: ticket, ticketKey: ticket, blockedBy, phaseModels: next.phaseModels ?? {} });
+          created.push({ key: next.key, ticket, id: task.id, status: "created" });
+        } catch (error) {
+          if (!(error instanceof CliError) || error.code !== EXIT.conflict) throw error;
+          created.push({ key: next.key, ticket, id: null, status: "exists" });
+        }
+      }
+      const text = created.map((c) => `${c.key}  ${c.ticket}  ${c.status === "created" ? `created ${c.id}` : "already a task"}`).join("\n");
+      return { data: created, text };
     },
   },
   step: {
@@ -327,6 +365,7 @@ function parse(argv: string[]): { positionals: string[]; flags: Flags } {
         title: { type: "string" },
         description: { type: "string" },
         ticket: { type: "string" },
+        after: { type: "string", multiple: true },
         phase: { type: "string", multiple: true },
         clear: { type: "string", multiple: true },
         comment: { type: "string" },

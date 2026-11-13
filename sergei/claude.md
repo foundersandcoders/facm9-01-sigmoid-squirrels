@@ -59,5 +59,5 @@ The API listens on 127.0.0.1 only and is reached through Vite's proxy, so it is 
 
 ## Environment notes
 
-- Headless Chromium on the team box is missing system libraries (`libnss3`, `libnspr4`, …) and there's no sudo. Either ask an admin to run `pnpm exec playwright install-deps chromium`, or unpack the `.deb`s locally and set `LD_LIBRARY_PATH` (see the PR/session notes).
+- **Headless Chromium without root.** The team box lacks Chromium's system libraries (`libnss3`, `libnspr4`, …) and there's no sudo. Either ask an admin to run `pnpm exec playwright install-deps chromium`, or run `bin/setup-browser-libs` once (downloads the Debian 12 `.deb`s with apt into a private list dir, unpacks them with `dpkg-deb -x` into `~/.local/share/factory/chromium-libs`, no maintainer scripts; idempotent) and then prefix browser commands with `bin/with-browser-libs`, e.g. `bin/with-browser-libs pnpm e2e` (it prepends that folder's lib dirs to `LD_LIBRARY_PATH`).
 - Git hooks (lefthook) are deferred until this project has its own repository; the current git root is the shared team repo.

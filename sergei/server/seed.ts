@@ -19,19 +19,21 @@ if (process.argv.includes("--reset")) {
 mkdirSync(dirname(dbPath), { recursive: true });
 const db = await FactoryDb.open(dbPath);
 
-/** Record a finished agent run (or factory check) so the dashboard has history to show. */
+/**
+ * Record a finished agent run (or factory check) so the dashboard has history to show. Only finished runs:
+ * the API marks every still-running run as interrupted (error) when it starts.
+ */
 async function run(
   taskId: string,
   stage: TaskStatus,
   kind: string,
   /** The task's overrides for an agent run; null for a factory check (no model). */
   overrides: PhaseModels | null,
-  outcome: { status: "passed" | "failed" | "running"; costUsd?: number; turns?: number; summary?: string },
+  outcome: { status: "passed" | "failed"; costUsd?: number; turns?: number; summary?: string },
 ) {
   const phase = (kind === "decider" ? "decider" : stage) as Phase;
   const model = overrides ? modelFor(phase, DEFAULT_PHASE_MODELS, overrides) : null;
   const started = await db.startAgentRun(taskId, stage, kind, model);
-  if (outcome.status === "running") return;
   await db.finishAgentRun(started.id, { status: outcome.status, costUsd: outcome.costUsd ?? 0, turns: outcome.turns ?? 0, summary: outcome.summary ?? null });
 }
 
@@ -78,7 +80,8 @@ await run(tidy.id, "scoping", "decider", tidyModels, { status: "passed", costUsd
 await run(tidy.id, "design", "agent", tidyModels, { status: "passed", costUsd: 0.03, turns: 3, summary: "One task; browser check of the home page." });
 await run(tidy.id, "test_writing", "agent", tidyModels, { status: "passed", costUsd: 0.04, turns: 5, summary: "Added a layout test." });
 await run(tidy.id, "test_writing", "red-check", null, { status: "passed", summary: "The new test fails as expected; locked." });
-await run(tidy.id, "implementing", "agent", tidyModels, { status: "running" });
+await run(tidy.id, "implementing", "agent", tidyModels, { status: "passed", costUsd: 0.06, turns: 8, summary: "Attempt 1: set the gutters in styles.css." });
+await run(tidy.id, "implementing", "gate", null, { status: "failed", summary: "Lint failed: unused selector .home__gutter." });
 await db.updateTask(tidy.id, {
   attempts: 1,
   branch: "factory/3-tidy-spacing",

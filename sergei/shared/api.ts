@@ -12,6 +12,8 @@ export const CreateTaskInput = z.object({
   ticketKey: z.string().trim().min(1).max(100).optional(),
   /** Per-phase model overrides for this task; other phases use the factory defaults. */
   phaseModels: PhaseModels.default({}),
+  /** Tasks (ids or ticket keys like "#5") that must be done (merged) before this one starts. */
+  blockedBy: z.array(z.string().trim().min(1)).default([]),
 });
 export type CreateTaskInput = z.input<typeof CreateTaskInput>;
 
@@ -60,6 +62,10 @@ export interface TaskSummary {
   status: TaskStatus;
   attempts: number;
   costUsd: number;
+  /** Ids of tasks this one waits for. */
+  blockedBy: string[];
+  /** In a factory stage with every blocker done. */
+  ready: boolean;
   screenshotCount: number;
   updatedAt: string;
 }

@@ -9,11 +9,11 @@ test("start a run, watch it live, then review the results", async ({ page }) => 
   await page.getByRole("button", { name: "▶ Run browser tests" }).click();
 
   await expect(page).toHaveURL(/\/runs\/[0-9a-f-]+$/);
-  await expect(page.locator(".run-status")).toHaveText("running");
+  await expect(page.locator(".run-page header .run-status")).toHaveText("running");
   await expect(page.locator(".run-log pre")).toContainText("Running 2 tests");
   await page.screenshot(shot("run-live"));
 
-  await expect(page.locator(".run-status")).toHaveText("passed", { timeout: 15_000 });
+  await expect(page.locator(".run-page header .run-status")).toHaveText("passed", { timeout: 15_000 });
   const results = page.locator('[data-verify-unit="RunResults"]');
   await expect(results).toHaveAttribute("data-verify-count", "2");
   const img = results.locator("img").first();
@@ -44,7 +44,8 @@ test("a task shows where it is in the pipeline and can run tests that land in it
 
   const before = Number(await page.locator('[data-verify-unit="ScreenshotGallery"]').getAttribute("data-verify-count"));
   await page.getByRole("button", { name: "▶ Run browser tests" }).click();
-  await expect(page.locator(".run-status")).toHaveText("passed", { timeout: 15_000 });
+  await expect(page).toHaveURL(/\/runs\/[0-9a-f-]+$/);
+  await expect(page.locator(".run-page header .run-status")).toHaveText("passed", { timeout: 15_000 });
   await page.getByRole("link", { name: "this task" }).click();
   // The fake suite produces one explicit screenshot and one per-test screenshot.
   await expect(page.locator('[data-verify-unit="ScreenshotGallery"]')).toHaveAttribute("data-verify-count", String(before + 2));

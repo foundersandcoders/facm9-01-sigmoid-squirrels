@@ -76,11 +76,19 @@ test("a task in implement lists its agent runs and decisions, and each step's mo
   await page.locator("tbody tr", { hasText: "Tidy dashboard spacing" }).getByRole("link").click();
 
   const runs = page.locator('[data-verify-unit="AgentRunList"]');
-  await expect(runs).toHaveAttribute("data-verify-count", "7");
-  await expect(runs).toHaveAttribute("data-verify-running", "1");
-  // Newest first: the running implement run is on top, on the overridden model.
-  await expect(runs.locator(".agent-run").first()).toHaveAttribute("data-status", "running");
-  await expect(runs.locator(".agent-run").first().locator(".agent-run__model")).toHaveText("claude-sonnet-5-5");
+  // Seeded: 6 runs through the tests stage, then implement attempt 1 and its failed gate. All finished.
+  await expect(runs).toHaveAttribute("data-verify-count", "8");
+  await expect(runs).toHaveAttribute("data-verify-running", "0");
+  // Newest first.
+  const started = await runs.locator(".agent-run").evaluateAll((els) => els.map((el) => (el as HTMLElement).dataset.started ?? ""));
+  expect(started).toEqual([...started].sort().reverse());
+  // The implement agent ran on the task's override.
+  const implement = runs
+    .locator(".agent-run")
+    .filter({ has: page.locator(".agent-run__stage", { hasText: /^implementing$/ }) })
+    .filter({ has: page.locator(".agent-run__kind", { hasText: /^agent$/ }) });
+  await expect(implement.locator(".agent-run__model")).toHaveText("claude-sonnet-5-5");
+  await expect(runs.locator('.agent-run[data-status="failed"] .agent-run__summary')).toHaveText("Lint failed: unused selector .home__gutter.");
   await expect(page.locator(".task-notes__decision")).toHaveCount(1);
   await expect(page.locator('[data-verify-unit="FeedbackPanel"] .decision')).toHaveCount(0);
 

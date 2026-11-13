@@ -495,6 +495,24 @@ describe("failures and the loop", () => {
     expect([(await get(a.id)).status, (await get(b.id)).status]).toEqual(["scoping", "scoping"]);
   });
 
+  it("starts a task only when every blocker is done, and keeps it waiting while a blocker is escalated", async () => {
+    const first = await newTask({ title: "First", ticketKey: "#5" });
+    const second = await newTask({ title: "Second", blockedBy: ["#5"] });
+    expect((await db.getTask(second.id))).toMatchObject({ blockedBy: [first.id], ready: false });
+    while (await orch.tick()) {
+      expect((await get(second.id)).status).toBe("backlog");
+      if ((await get(first.id)).status === "done") break;
+    }
+    expect((await get(first.id)).status).toBe("done");
+    expect((await get(second.id)).ready).toBe(true);
+    expect(await orch.nextTask()).toBe(second.id);
+
+    const blocker = await newTask({ title: "Stuck" });
+    const waiting = await newTask({ title: "Waits", blockedBy: [blocker.id] });
+    await db.moveTask(blocker.id, "backlog", "escalated");
+    expect(await db.taskQueue(["backlog"])).not.toContain(waiting.id);
+  });
+
   it("does not touch escalated or done tasks", async () => {
     await newTask();
     const stuck = await db.createTask({ title: "x", description: "" }, "escalated");

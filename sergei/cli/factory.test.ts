@@ -162,6 +162,32 @@ describe("factory CLI", () => {
     expect((await json<{ phaseModels: Record<string, string> }>(["defaults"])).data.phaseModels.pr).toBe("claude-sonnet-5-5");
   });
 
+  it("adds a task from a ticket alone, waiting for others", async () => {
+    await cli(["add", "--ticket", "#5"]);
+    const r = await json<Task>(["add", "--ticket", "#6", "--after", "#5"]);
+    expect(r.data).toMatchObject({ title: "#6", ticketKey: "#6", ready: false });
+    expect((await cli(["add", "--title", "x", "--after", "#99"])).code).toBe(EXIT.invalid);
+  });
+
+  it("loads a filed plan in dependency order, and is safe to run twice", async () => {
+    const { mkdtempSync, writeFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const { tmpdir } = await import("node:os");
+    const file = join(mkdtempSync(join(tmpdir(), "plan-")), "p.tickets.json");
+    writeFileSync(file, JSON.stringify({ tickets: [
+      { key: "CP-02", title: "b", issue: 5, blockedBy: ["CP-01"] },
+      { key: "CP-01", title: "a", issue: 4, blockedBy: [] },
+      { key: "CP-03", title: "c", issue: 6, blockedBy: ["CP-01", "CP-02"] },
+    ] }));
+    const first = await json<Array<{ key: string; status: string }>>(["load-plan", file]);
+    expect(first.data.map((c) => [c.key, c.status])).toEqual([["CP-01", "created"], ["CP-02", "created"], ["CP-03", "created"]]);
+    const tasks = await json<TaskSummary[]>(["list"]);
+    const byTicket = new Map(tasks.data.map((t) => [t.ticketKey, t]));
+    expect(byTicket.get("#6")!.blockedBy.sort()).toEqual([byTicket.get("#4")!.id, byTicket.get("#5")!.id].sort());
+    const again = await json<Array<{ status: string }>>(["load-plan", file]);
+    expect(again.data.every((c) => c.status === "exists")).toBe(true);
+  });
+
   it("status reports the loop and spend", async () => {
     const r = await json<{ loop: { available: boolean }; costUsd: number }>(["status"]);
     expect(r.data).toMatchObject({ loop: { available: false, running: false }, costUsd: 0 });
@@ -174,7 +200,7 @@ describe("factory CLI", () => {
   });
 
   it("prints help, and JSON help for agents", async () => {
-    expect((await cli(["help"])).out).toContain("factory add --title");
+    expect((await cli(["help"])).out).toContain("factory add (--title <title> | --ticket <#n>)");
     const r = await json<{ commands: Array<{ usage: string }> }>(["help"]);
     expect(r.data.commands.map((c) => c.usage.split(" ")[0])).toContain("approve");
     expect((await cli([])).code).toBe(EXIT.invalid);

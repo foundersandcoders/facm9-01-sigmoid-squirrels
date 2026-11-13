@@ -30,7 +30,7 @@ export function AgentRunList({ runs }: AgentRunListProps) {
               <div className="agent-run__head">
                 <span className="agent-run__stage">{statusLabel(r.stage)}</span>
                 <span className="agent-run__kind">{r.kind}</span>
-                <span className="run-status agent-run__status" data-status={r.status}>
+                <span className="agent-run__status" data-status={r.status}>
                   {r.status}
                 </span>
               </div>

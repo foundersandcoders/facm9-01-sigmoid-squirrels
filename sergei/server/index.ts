@@ -8,6 +8,9 @@ import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { RiskPolicy } from "../shared/risk";
 import { createApp } from "./app";
+import { loadConfig } from "./config";
+import { createEffects } from "./effects";
+import { Orchestrator } from "./orchestrator";
 import { FactoryDb } from "./db";
 import { TestRunner } from "./runner";
 
@@ -25,7 +28,29 @@ const runner = new TestRunner(db, { artifactRoot: artifactDir, command });
 const policyFile = process.env.FACTORY_POLICY ?? "factory.policy.json";
 // Fail fast on an invalid policy: a typo must never silently loosen what needs a human.
 const policy = existsSync(policyFile) ? RiskPolicy.parse(JSON.parse(readFileSync(policyFile, "utf8"))) : undefined;
-const app = createApp(db, { runner, policy });
+
+// The orchestrator: on by default, the loop paused until started (dashboard switch or `factory start`).
+// It needs the risk policy, because the merge policy depends on it.
+let orchestrator: Orchestrator | undefined;
+const config = loadConfig();
+if (config.enabled && policy) {
+  const effects = createEffects(config.effects);
+  orchestrator = new Orchestrator(db, effects, { ...config.orchestrator, policy });
+  // Restart safety (v2 §5.5): an environment lease left by a stopped server is freed, and its process group stopped.
+  const lease = await db.getLease("env");
+  if (lease) {
+    if (lease.pid) await effects.env.stop(lease.pid);
+    await db.releaseLease("env");
+    console.log(`freed a stale environment lease (task ${lease.taskId ?? "-"}, pid ${lease.pid ?? "-"})`);
+  }
+  if (config.autostart) orchestrator.start();
+  console.log(
+    `orchestrator ${orchestrator.running ? "running" : "paused"}: base ${config.effects.remote}/${config.effects.base}, project ${config.effects.projectDir || "."}, home ${config.effects.home}${config.orchestrator.dryRunMerge ? ", merge dry run" : ""}`,
+  );
+} else if (config.enabled) {
+  console.log("orchestrator off: no risk policy loaded (FACTORY_POLICY)");
+}
+const app = createApp(db, { runner, policy, orchestrator });
 app.use("/artifacts/*", serveStatic({ root: artifactDir, rewriteRequestPath: (p) => p.replace(/^\/artifacts/, "") }));
 
 // Loopback only: the API has no auth of its own; reach it through the Vite proxy.

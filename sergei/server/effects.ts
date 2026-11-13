@@ -1,0 +1,405 @@
+/**
+ * The real side effects behind `Effects` (BUILD-SPEC v2 §5.3): git worktrees, the gate against the merge base,
+ * GitHub through `gh`, and the local app as a process group. The orchestrator never shells out itself.
+ *
+ * Every command runs through `run()` with an argument list (no shell), in the task's project folder.
+ * Paths in diffs are relative to the project folder, so the risk policy and locked files use the same paths.
+ */
+import { execFile, spawn } from "node:child_process";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative, resolve } from "node:path";
+import type { Task } from "../shared/api";
+import type { FileChange } from "../shared/risk";
+import { runClaude } from "./claude";
+import type { EnvController, Effects, GateResult, GateStep, PrChecks } from "./orchestrator";
+
+export interface EffectsConfig {
+  /** Git repository root (the one the factory makes worktrees of). */
+  repo: string;
+  /** The project's folder inside the repository, e.g. "sergei" ("" for the root). */
+  projectDir: string;
+  remote: string;
+  /** The branch tasks start from and PRs target. */
+  base: string;
+  /** Where task worktrees and the base worktree live (outside the repository). */
+  home: string;
+  claudeCommand: string[];
+  installCommand: string[];
+  /** Install after a change to package.json or the lockfile; agents may not install packages themselves. */
+  syncCommand: string[];
+  lintCommand: string[];
+  typecheckCommand: string[];
+  testCommand: string[];
+  env: { start: string[] | null; healthUrls: string[]; logLines: number };
+}
+
+export type RunResult = { code: number; stdout: string; stderr: string };
+
+/** Run a command without a shell. Never throws on a non-zero exit; `NODE_OPTIONS` is dropped (v2 §17). */
+export function run(cmd: string[], cwd: string, opts: { timeoutMs?: number; env?: Record<string, string> } = {}): Promise<RunResult> {
+  const [bin, ...args] = cmd;
+  if (!bin) return Promise.resolve({ code: 127, stdout: "", stderr: "empty command" });
+  const { NODE_OPTIONS: _ignored, ...env } = process.env;
+  return new Promise((done) => {
+    execFile(bin, args, { cwd, env: { ...env, CI: "1", ...opts.env }, maxBuffer: 64 * 1024 * 1024, timeout: opts.timeoutMs ?? 20 * 60_000 }, (error, stdout, stderr) => {
+      const code = error ? (typeof error.code === "number" ? error.code : 1) : 0;
+      done({ code, stdout: String(stdout), stderr: error && !stderr ? String(error.message) : String(stderr) });
+    });
+  });
+}
+
+async function must(cmd: string[], cwd: string, opts?: { timeoutMs?: number }): Promise<string> {
+  const r = await run(cmd, cwd, opts);
+  if (r.code !== 0) throw new Error(`${cmd.join(" ")} failed (exit ${r.code}): ${(r.stderr || r.stdout).trim().slice(-1500)}`);
+  return r.stdout.trim();
+}
+
+const tail = (text: string, chars = 3000) => (text.length > chars ? `...${text.slice(-chars)}` : text);
+
+/* ------------------------------ Type errors ------------------------------ */
+
+export type TypeError = { file: string; code: string; message: string; line: string };
+
+/** Parse `tsc --pretty false` output. Paths are made relative to `root`. */
+export function parseTypeErrors(output: string, cwd: string, root: string): TypeError[] {
+  const errors: TypeError[] = [];
+  for (const line of output.split("\n")) {
+    const m = /^(.+?)\((\d+),(\d+)\): error (TS\d+): (.*)$/.exec(line.trim());
+    if (!m) continue;
+    const file = relative(root, resolve(cwd, m[1]!));
+    errors.push({ file, code: m[4]!, message: m[5]!, line: `${file}(${m[2]},${m[3]}): error ${m[4]}: ${m[5]}` });
+  }
+  return errors;
+}
+
+/** Errors match without line and column, because the change moves lines (v2 §7). */
+const errorKey = (e: TypeError) => `${e.file}|${e.code}|${e.message}`;
+
+export function newTypeErrors(task: TypeError[], base: TypeError[]): TypeError[] {
+  const seen = new Map<string, number>();
+  for (const e of base) seen.set(errorKey(e), (seen.get(errorKey(e)) ?? 0) + 1);
+  return task.filter((e) => {
+    const n = seen.get(errorKey(e)) ?? 0;
+    if (n > 0) {
+      seen.set(errorKey(e), n - 1);
+      return false;
+    }
+    return true;
+  });
+}
+
+/** Errors a test written first may have: the code under test does not exist yet (v2 §4.6 b). */
+const NOT_YET = new Set(["TS2339", "TS2353", "TS2305", "TS2551", "TS2554", "TS2555", "TS2614", "TS2724"]);
+export function isNotYetImplemented(e: TypeError): boolean {
+  if (NOT_YET.has(e.code)) return true;
+  return e.code === "TS2307" && /['"]\.\.?\//.test(e.message);
+}
+
+/** Escape hatches added by a diff (v2 §7): counted per kind, added minus removed. */
+const HATCHES: Array<[string, RegExp]> = [
+  ["as any", /\bas any\b/g],
+  [": any", /:\s*any\b/g],
+  ["@ts-ignore", /@ts-ignore/g],
+  ["@ts-expect-error", /@ts-expect-error/g],
+  ["@ts-nocheck", /@ts-nocheck/g],
+  ["lint disable", /(oxlint|eslint)-disable/g],
+];
+export function addedHatches(unifiedDiff: string): string[] {
+  const counts = new Map<string, number>();
+  for (const line of unifiedDiff.split("\n")) {
+    if (line.startsWith("+++") || line.startsWith("---")) continue;
+    const sign = line.startsWith("+") ? 1 : line.startsWith("-") ? -1 : 0;
+    if (!sign) continue;
+    for (const [name, re] of HATCHES) counts.set(name, (counts.get(name) ?? 0) + sign * (line.match(re)?.length ?? 0));
+  }
+  return [...counts].filter(([, n]) => n > 0).map(([name, n]) => `${n} more \`${name}\``);
+}
+
+/* ------------------------------ Diff parsing ------------------------------ */
+
+export function parseDiff(nameStatus: string, numstat: string): FileChange[] {
+  const lines = new Map<string, { added: number; removed: number }>();
+  for (const row of numstat.split("\n").filter(Boolean)) {
+    const [a, r, ...rest] = row.split("\t");
+    const path = rest.at(-1)!;
+    lines.set(path, { added: Number(a) || 0, removed: Number(r) || 0 });
+  }
+  const changes: FileChange[] = [];
+  for (const row of nameStatus.split("\n").filter(Boolean)) {
+    const [status, ...paths] = row.split("\t");
+    const path = paths.at(-1)!;
+    const kind = status?.startsWith("A") ? "added" : status?.startsWith("D") ? "deleted" : "modified";
+    if (status?.startsWith("R") && paths[0]) changes.push({ path: paths[0], status: "deleted", added: 0, removed: 0 });
+    changes.push({ path, status: kind, ...(lines.get(path) ?? { added: 0, removed: 0 }) });
+  }
+  return changes;
+}
+
+/* ------------------------------ The effects ------------------------------ */
+
+export function createEffects(config: EffectsConfig): Effects {
+  const baseRef = `${config.remote}/${config.base}`;
+  const project = (root: string) => join(root, config.projectDir);
+  const baseRoot = join(config.home, "base");
+
+  async function mergeBase(cwd: string): Promise<string> {
+    return must(["git", "merge-base", "HEAD", baseRef], cwd);
+  }
+
+  /** The shared base worktree, detached on `sha`, with dependencies installed when the lockfile changed. Self-repairs (v2 §7). */
+  async function prepareBase(sha: string): Promise<string> {
+    if (existsSync(baseRoot) && !existsSync(join(baseRoot, ".git"))) rmSync(baseRoot, { recursive: true, force: true });
+    await run(["git", "worktree", "prune"], config.repo);
+    if (!existsSync(baseRoot)) {
+      mkdirSync(config.home, { recursive: true });
+      await must(["git", "worktree", "add", "--detach", baseRoot, sha], config.repo);
+    } else {
+      await must(["git", "checkout", "--detach", "--force", sha], baseRoot);
+    }
+    const dir = project(baseRoot);
+    // Install only when the lockfile at this commit differs from the last install (the first build takes minutes).
+    const stamp = join(baseRoot, ".factory-installed");
+    const want = (await run(["git", "rev-parse", `${sha}:${join(config.projectDir, "pnpm-lock.yaml")}`], baseRoot)).stdout.trim() || "none";
+    if (!existsSync(stamp) || readFileSync(stamp, "utf8") !== want) {
+      await must(config.installCommand, dir, { timeoutMs: 30 * 60_000 });
+      writeFileSync(stamp, want);
+    }
+    return dir;
+  }
+
+  async function typeErrors(cwd: string): Promise<{ ok: boolean; errors: TypeError[]; output: string }> {
+    const r = await run(config.typecheckCommand, cwd);
+    const output = `${r.stdout}\n${r.stderr}`;
+    return { ok: r.code === 0, errors: parseTypeErrors(output, cwd, cwd), output };
+  }
+
+  async function failingTestFiles(cwd: string, args: string[]): Promise<{ ok: boolean; failed: string[]; output: string }> {
+    const scratch = mkdtempSync(join(tmpdir(), "factory-vitest-"));
+    const report = join(scratch, "report.json");
+    const r = await run([...config.testCommand, ...args, "--reporter=default", "--reporter=json", `--outputFile.json=${report}`], cwd);
+    let failed: string[] = [];
+    try {
+      const json = JSON.parse(readFileSync(report, "utf8")) as { testResults?: Array<{ name: string; status: string }> };
+      // Report paths are real paths; resolve both sides before comparing (v2 lesson 5).
+      const root = realpathSync(cwd);
+      failed = (json.testResults ?? []).filter((t) => t.status !== "passed").map((t) => relative(root, realpathSync(t.name)));
+    } catch {
+      if (r.code !== 0) failed = ["(the test run produced no report)"];
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+    return { ok: r.code === 0, failed, output: `${r.stdout}\n${r.stderr}` };
+  }
+
+  const env: EnvController = {
+    start(worktree, logPath) {
+      if (!config.env.start) throw new Error("No local app is configured (FACTORY_ENV_START), so the browser check cannot run.");
+      const [bin, ...args] = config.env.start;
+      const fd = openSync(logPath, "a");
+      const { NODE_OPTIONS: _ignored, ...parentEnv } = process.env;
+      // Its own process group, so stop() can signal every process it starts (v2 lesson 28).
+      const child = spawn(bin!, args, { cwd: worktree, detached: true, stdio: ["ignore", fd, fd], env: parentEnv });
+      closeSync(fd);
+      child.unref();
+      if (!child.pid) throw new Error(`Could not start ${config.env.start.join(" ")}`);
+      return child.pid;
+    },
+    async isUp() {
+      if (config.env.healthUrls.length === 0) return false;
+      for (const url of config.env.healthUrls) {
+        try {
+          const res = await fetch(url, { signal: AbortSignal.timeout(3000), redirect: "manual" });
+          if (res.status >= 500) return false;
+        } catch {
+          return false;
+        }
+      }
+      return true;
+    },
+    isRunning(pid) {
+      try {
+        process.kill(-pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    async stop(pid) {
+      const alive = () => env.isRunning(pid);
+      try {
+        process.kill(-pid, "SIGTERM");
+      } catch {
+        return;
+      }
+      for (let i = 0; i < 50 && alive(); i++) await new Promise((r) => setTimeout(r, 200));
+      if (alive()) {
+        try {
+          process.kill(-pid, "SIGKILL");
+        } catch {
+          // already gone
+        }
+      }
+    },
+    logTail(logPath) {
+      if (!existsSync(logPath)) return "(no log)";
+      return readFileSync(logPath, "utf8").split("\n").slice(-config.env.logLines).join("\n");
+    },
+  };
+
+  return {
+    claude: (call, opts) => runClaude(call, { ...opts, command: config.claudeCommand }),
+
+    async createWorktree(task: Task) {
+      const slug = (task.ticketKey ? `issue-${task.ticketKey.replace(/\D/g, "")}-` : "") + task.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40);
+      const branch = `factory/${slug || task.id.slice(0, 8)}-${task.id.slice(0, 6)}`;
+      const root = join(config.home, "worktrees", task.id);
+      await must(["git", "fetch", config.remote, config.base], config.repo);
+      if (!existsSync(join(root, ".git"))) {
+        rmSync(root, { recursive: true, force: true });
+        await run(["git", "worktree", "prune"], config.repo);
+        mkdirSync(join(config.home, "worktrees"), { recursive: true });
+        await must(["git", "worktree", "add", "-B", branch, root, baseRef], config.repo);
+      }
+      // A new worktree has no dependencies, so tests and hooks would fail (v2 §4.1).
+      await must(config.installCommand, project(root), { timeoutMs: 30 * 60_000 });
+      return { branch, worktree: project(root) };
+    },
+
+    fileExists: (worktree, path) => existsSync(join(worktree, path)),
+
+    async diff(worktree) {
+      await must(["git", "add", "-A", "."], worktree);
+      const mb = await mergeBase(worktree);
+      const [names, nums] = await Promise.all([
+        must(["git", "diff", "--cached", "--relative", "--name-status", "-M", mb], worktree),
+        must(["git", "diff", "--cached", "--relative", "--numstat", "-M", mb], worktree),
+      ]);
+      return parseDiff(names, nums);
+    },
+
+    async gate(worktree, changes) {
+      const steps: GateStep[] = [];
+      const present = changes.filter((c) => c.status !== "deleted").map((c) => c.path);
+      if (changes.some((c) => /(^|\/)(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml)$/.test(c.path))) {
+        const r = await run(config.syncCommand, worktree, { timeoutMs: 30 * 60_000 });
+        steps.push({ name: "install", ok: r.code === 0, output: r.code === 0 ? "" : tail(`${r.stdout}\n${r.stderr}`) });
+        if (r.code !== 0) return { ok: false, steps };
+      }
+
+      // Lint: any lint error in a changed script file fails (not compared with the base, as in v2).
+      const scripts = present.filter((p) => /\.(c|m)?(t|j)sx?$/.test(p));
+      if (scripts.length) {
+        const r = await run([...config.lintCommand, ...scripts], worktree);
+        steps.push({ name: "lint", ok: r.code === 0, output: tail(`${r.stdout}\n${r.stderr}`) });
+      }
+
+      // Escape hatches the change adds.
+      const mb = await mergeBase(worktree);
+      const hatches = addedHatches(await must(["git", "diff", "--cached", "--relative", mb], worktree));
+      steps.push({ name: "escape hatches", ok: hatches.length === 0, output: hatches.length ? `The change adds: ${hatches.join(", ")}.` : "" });
+
+      // Types: only errors that are not already on the merge base count, shown without the base's (v2 §7).
+      const types = await typeErrors(worktree);
+      if (types.ok) steps.push({ name: "typecheck", ok: true, output: "" });
+      else if (types.errors.length === 0) steps.push({ name: "typecheck", ok: false, output: tail(types.output) }); // failed without parseable errors
+      else {
+        const baseDir = await prepareBase(mb);
+        const fresh = newTypeErrors(types.errors, (await typeErrors(baseDir)).errors);
+        const output = fresh.slice(0, 30).map((e) => e.line).join("\n") + (fresh.length > 30 ? `\n... and ${fresh.length - 30} more` : "");
+        steps.push({ name: "typecheck", ok: fresh.length === 0, output });
+      }
+
+      // Tests related to the change; a failing file counts only if it passes on the merge base (v2 lesson 3).
+      const tests = await failingTestFiles(worktree, ["--changed", mb]);
+      if (tests.ok) steps.push({ name: "tests", ok: true, output: "" });
+      else {
+        const baseDir = await prepareBase(mb);
+        const onBase = tests.failed.filter((f) => existsSync(join(baseDir, f)));
+        const baseRun = onBase.length ? await failingTestFiles(baseDir, onBase) : { failed: [] as string[] };
+        const fresh = tests.failed.filter((f) => !baseRun.failed.includes(f));
+        steps.push({ name: "tests", ok: fresh.length === 0, output: fresh.length ? `Failing: ${fresh.join(", ")}\n${tail(tests.output)}` : "" });
+      }
+      return { ok: steps.every((s) => s.ok), steps } satisfies GateResult;
+    },
+
+    async typecheckTests(worktree, files) {
+      const types = await typeErrors(worktree);
+      if (types.ok) return { ok: true, steps: [{ name: "typecheck", ok: true, output: "" }] };
+      const wanted = new Set(files);
+      const faults = types.errors.filter((e) => wanted.has(e.file) && !isNotYetImplemented(e));
+      return {
+        ok: faults.length === 0,
+        steps: [{ name: "typecheck", ok: faults.length === 0, output: faults.slice(0, 30).map((e) => e.line).join("\n") }],
+      };
+    },
+
+    async runTests(worktree, files) {
+      const r = await run([...config.testCommand, ...files], worktree);
+      return { ok: r.code === 0, output: tail(`${r.stdout}\n${r.stderr}`) };
+    },
+
+    async commitAndPush(worktree, branch, message) {
+      await must(["git", "add", "-A", "."], worktree);
+      const staged = await run(["git", "diff", "--cached", "--quiet"], worktree);
+      if (staged.code !== 0) await must(["git", "commit", "--no-verify", "-m", message], worktree);
+      await must(["git", "push", "-u", config.remote, `HEAD:refs/heads/${branch}`], worktree);
+    },
+
+    async createPr(worktree, branch, title, body) {
+      const scratch = mkdtempSync(join(tmpdir(), "factory-pr-"));
+      const file = join(scratch, "body.md");
+      writeFileSync(file, body);
+      try {
+        // Name the head branch explicitly (v2 lesson 39).
+        const url = await must(["gh", "pr", "create", "--base", config.base, "--head", branch, "--title", title, "--body-file", file], worktree);
+        const n = Number(/\/pull\/(\d+)/.exec(url)?.[1]);
+        if (!n) throw new Error(`gh pr create gave no PR number: ${url}`);
+        return n;
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    },
+
+    async updatePrBody(worktree, pr, body) {
+      const scratch = mkdtempSync(join(tmpdir(), "factory-pr-"));
+      const file = join(scratch, "body.md");
+      writeFileSync(file, body);
+      try {
+        await must(["gh", "pr", "edit", String(pr), "--body-file", file], worktree);
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    },
+
+    async prChecks(worktree, pr): Promise<PrChecks> {
+      const raw = await must(["gh", "pr", "view", String(pr), "--json", "headRefOid,mergeable,statusCheckRollup"], worktree);
+      return parsePrChecks(raw);
+    },
+
+    async mergePr(worktree, pr, headSha) {
+      // --match-head-commit: refuse if someone pushed after the checks (AUTONOMOUS-OPERATION §5).
+      await must(["gh", "pr", "merge", String(pr), "--squash", "--match-head-commit", headSha], worktree);
+    },
+
+    env,
+  };
+}
+
+export function parsePrChecks(raw: string): PrChecks {
+  const view = JSON.parse(raw) as {
+    headRefOid: string;
+    mergeable?: string;
+    statusCheckRollup?: Array<{ name?: string; context?: string; status?: string; conclusion?: string; state?: string }>;
+  };
+  if (view.mergeable === "CONFLICTING") return { state: "fail", headSha: view.headRefOid, failures: [`The branch conflicts with the base branch`] };
+  const checks = view.statusCheckRollup ?? [];
+  const name = (c: (typeof checks)[number]) => c.name ?? c.context ?? "check";
+  const failures = checks
+    .filter((c) => ["FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "ERROR"].includes(c.conclusion ?? c.state ?? ""))
+    .map(name);
+  if (failures.length) return { state: "fail", headSha: view.headRefOid, failures };
+  const pending = checks.some((c) => (c.status && c.status !== "COMPLETED") || c.state === "PENDING" || c.state === "EXPECTED");
+  if (pending || view.mergeable === "UNKNOWN") return { state: "pending", headSha: view.headRefOid, failures: [] };
+  return { state: "pass", headSha: view.headRefOid, failures: [] };
+}

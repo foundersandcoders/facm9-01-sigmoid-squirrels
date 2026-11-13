@@ -195,6 +195,19 @@ describe("tickets", () => {
   });
 });
 
+describe("dependencies", () => {
+  it("take blockers by id or ticket key at creation, and report them with readiness", async () => {
+    const a = (await (await post("/api/tasks", { title: "A", ticketKey: "#5" })).json()) as Task;
+    const b = (await (await post("/api/tasks", { title: "B", blockedBy: ["#5"] })).json()) as Task;
+    expect(b).toMatchObject({ blockedBy: [a.id], ready: false });
+    expect(a).toMatchObject({ blockedBy: [], ready: true });
+    const res = await post("/api/tasks", { title: "C", blockedBy: ["#404"] });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "Unknown blocker #404" });
+    expect(((await (await app.request("/api/tasks")).json()) as TaskSummary[]).map((t) => t.title)).not.toContain("C");
+  });
+});
+
 describe("orchestrator routes", () => {
   it("answer 503 when the server has no orchestrator", async () => {
     expect(await (await app.request("/api/orchestrator")).json()).toEqual({ available: false, running: false });

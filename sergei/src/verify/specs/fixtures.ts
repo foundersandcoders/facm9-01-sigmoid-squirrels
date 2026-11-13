@@ -21,6 +21,8 @@ export const task = (id: string, title: string, status: TaskSummary["status"], e
   title,
   ticketKey: null,
   status,
+  blockedBy: [],
+  ready: status !== "done" && status !== "escalated",
   attempts: 0,
   costUsd: 0,
   screenshotCount: 0,
