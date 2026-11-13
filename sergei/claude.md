@@ -13,7 +13,10 @@ pnpm lint         # oxlint --deny-warnings
 pnpm typecheck    # tsc --noEmit
 pnpm test         # vitest (jsdom): verification matrix + unit tests
 pnpm e2e          # playwright (headless chromium); screenshots land in artifacts/screenshots/
+bin/factory help  # the factory CLI (talks to the API on FACTORY_URL); add --json for machine output
 ```
+
+Agents drive the factory **only through `bin/factory`**, with `FACTORY_ACTOR=agent:<name>` set, never through the database. Exit codes and what agents may do: `docs/AUTONOMOUS-OPERATION.md` §3–4.
 
 ## Layout
 

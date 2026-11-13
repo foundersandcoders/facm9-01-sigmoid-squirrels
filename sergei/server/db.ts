@@ -136,12 +136,12 @@ export class FactoryDb {
     await this.exec("INSERT INTO events (task_id, type, payload) VALUES ($1, $2, $3)", [taskId, type, JSON.stringify(payload)]);
   }
 
-  async createTask(input: { title: string; description: string; autonomy?: Autonomy }, status: TaskStatus = "backlog"): Promise<Task> {
+  async createTask(input: { title: string; description: string; autonomy?: Autonomy }, status: TaskStatus = "backlog", by = "human"): Promise<Task> {
     const id = crypto.randomUUID();
     const autonomy = input.autonomy ?? "supervised";
     await this.tx(async () => {
       await this.exec("INSERT INTO tasks (id, title, description, status, autonomy) VALUES ($1, $2, $3, $4, $5)", [id, input.title, input.description, status, autonomy]);
-      await this.event(id, "task_created", { title: input.title, status, autonomy });
+      await this.event(id, "task_created", { title: input.title, status, autonomy, by });
     });
     const task = await this.getTask(id);
     if (!task) throw new Error(`task ${id} vanished after insert`);
@@ -194,13 +194,13 @@ export class FactoryDb {
   }
 
   /** Change how much the factory may do on this task without a human. */
-  async setAutonomy(taskId: string, autonomy: Autonomy): Promise<Task | null> {
+  async setAutonomy(taskId: string, autonomy: Autonomy, by = "human"): Promise<Task | null> {
     const task = await this.getTask(taskId);
     if (!task) return null;
     if (task.autonomy !== autonomy) {
       await this.tx(async () => {
         await this.exec("UPDATE tasks SET autonomy = $1, updated_at = now() WHERE id = $2", [autonomy, taskId]);
-        await this.event(taskId, "autonomy_changed", { from: task.autonomy, to: autonomy, by: "human" });
+        await this.event(taskId, "autonomy_changed", { from: task.autonomy, to: autonomy, by });
       });
     }
     return this.getTask(taskId);
@@ -218,16 +218,17 @@ export class FactoryDb {
     task: Task,
     input: { decision: Decision; comment: string; artifactId: string | null },
     nextStatus: TaskStatus,
+    by = "human",
   ): Promise<Feedback> {
     const id = crypto.randomUUID();
     await this.tx(async () => {
       await this.exec("INSERT INTO feedback (id, task_id, decision, comment, artifact_id) VALUES ($1, $2, $3, $4, $5)", [
         id, task.id, input.decision, input.comment, input.artifactId,
       ]);
-      await this.event(task.id, "human_feedback", { feedbackId: id, decision: input.decision, artifactId: input.artifactId });
+      await this.event(task.id, "human_feedback", { feedbackId: id, decision: input.decision, artifactId: input.artifactId, by });
       if (nextStatus !== task.status) {
         await this.exec("UPDATE tasks SET status = $1, updated_at = now() WHERE id = $2", [nextStatus, task.id]);
-        await this.event(task.id, "status_changed", { from: task.status, to: nextStatus, by: "human" });
+        await this.event(task.id, "status_changed", { from: task.status, to: nextStatus, by });
       } else {
         await this.exec("UPDATE tasks SET updated_at = now() WHERE id = $1", [task.id]);
       }

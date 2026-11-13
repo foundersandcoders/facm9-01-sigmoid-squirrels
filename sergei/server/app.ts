@@ -1,6 +1,7 @@
 /** HTTP API for the dashboard (and, later, the orchestrator). Pure: no filesystem or ports, so it's testable in-process. */
 import { Hono } from "hono";
 import { ArtifactInput, CreateTaskInput, FeedbackInput, SetAutonomyInput, StartRunInput, type RunDetail } from "../shared/api";
+import { ACTOR_HEADER, ActorSchema, isAgent, loosensAutonomy, type Actor } from "../shared/actor";
 import type { RiskPolicy } from "../shared/risk";
 import { nextStatusFor, statusLabel } from "../shared/lifecycle";
 import type { FactoryDb } from "./db";
@@ -8,19 +9,29 @@ import { RunBusyError, type TestRunner } from "./runner";
 
 export function createApp(db: FactoryDb, opts: { runner?: TestRunner; policy?: RiskPolicy } = {}) {
   const { runner, policy } = opts;
-  const app = new Hono();
+  const app = new Hono<{ Variables: { actor: Actor } }>();
 
   app.onError((err, c) => {
     console.error(err);
     return c.json({ error: "Internal error" }, 500);
   });
 
+  /** Every request names its actor (default "human"); events record it, and some actions are refused to agents. */
+  app.use("/api/*", async (c, next) => {
+    const parsed = ActorSchema.safeParse(c.req.header(ACTOR_HEADER) ?? "human");
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid actor" }, 400);
+    c.set("actor", parsed.data);
+    await next();
+  });
+
+  app.get("/api/health", (c) => c.json({ ok: true }));
+
   app.get("/api/tasks", async (c) => c.json(await db.listTasks()));
 
   app.post("/api/tasks", async (c) => {
     const parsed = CreateTaskInput.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid input" }, 400);
-    return c.json(await db.createTask(parsed.data), 201);
+    return c.json(await db.createTask(parsed.data, "backlog", c.get("actor")), 201);
   });
 
   app.get("/api/tasks/:id", async (c) => {
@@ -31,8 +42,14 @@ export function createApp(db: FactoryDb, opts: { runner?: TestRunner; policy?: R
   app.put("/api/tasks/:id/autonomy", async (c) => {
     const parsed = SetAutonomyInput.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid input" }, 400);
-    const task = await db.setAutonomy(c.req.param("id"), parsed.data.autonomy);
-    return task ? c.json(task) : c.json({ error: "Task not found" }, 404);
+    const current = await db.getTask(c.req.param("id"));
+    if (!current) return c.json({ error: "Task not found" }, 404);
+    const actor = c.get("actor");
+    // Only a person may give the factory more room to act alone (AUTONOMOUS-OPERATION §4).
+    if (isAgent(actor) && loosensAutonomy(current.autonomy, parsed.data.autonomy)) {
+      return c.json({ error: `${actor} may not change autonomy from ${current.autonomy} to ${parsed.data.autonomy}; only a person can` }, 403);
+    }
+    return c.json(await db.setAutonomy(current.id, parsed.data.autonomy, actor));
   });
 
   /** What always needs a human, so the dashboard can explain the autonomy modes. */
@@ -62,7 +79,7 @@ export function createApp(db: FactoryDb, opts: { runner?: TestRunner; policy?: R
     if (!next) {
       return c.json({ error: `Can't ${decision.replace("_", " ")} a task that is ${statusLabel(task.status)}` }, 409);
     }
-    const feedback = await db.recordFeedback(task, { decision, comment, artifactId }, next);
+    const feedback = await db.recordFeedback(task, { decision, comment, artifactId }, next, c.get("actor"));
     return c.json({ feedback, task: await db.getTask(task.id) }, 201);
   });
 

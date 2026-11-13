@@ -14,7 +14,8 @@
     "e2e": "playwright test",
     "verify": "pnpm lint && pnpm typecheck && pnpm test && pnpm e2e",
     "factory:server": "tsx watch server/index.ts",
-    "factory:seed": "tsx server/seed.ts"
+    "factory:seed": "tsx server/seed.ts",
+    "factory": "tsx cli/bin.ts"
   },
   "dependencies": {
     "@duckdb/node-api": "2.0.0-r.1",

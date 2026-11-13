@@ -16,5 +16,5 @@
       "rules": { "import/no-unassigned-import": "off" }
     }
   ],
-  "ignorePatterns": ["dist", "artifacts", "test-results", "playwright-report"]
+  "ignorePatterns": ["docs/reference", "dist", "artifacts", "test-results", "playwright-report"]
 }
