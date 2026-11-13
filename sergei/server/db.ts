@@ -1,12 +1,38 @@
 /**
  * DuckDB storage. This process is the only writer (DuckDB allows one read-write process per file);
- * agents never touch the database. Schema follows SPEC §7, plus a `feedback` table.
+ * agents never touch the database. Schema follows BUILD-SPEC v2 §12; migrations run in place on open.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { DuckDBInstance, type DuckDBConnection } from "@duckdb/node-api";
-import type { Artifact, ArtifactInput, Feedback, Learning, RunStatus, RunSummary, Task, TaskDetail, TaskEvent, TaskSummary, TestResult, TestRun } from "../shared/api";
+import type {
+  AgentRun,
+  AgentRunStatus,
+  Artifact,
+  ArtifactInput,
+  Feedback,
+  Learning,
+  RunStatus,
+  RunSummary,
+  Task,
+  TaskContext,
+  TaskDetail,
+  TaskEvent,
+  TaskSummary,
+  TestResult,
+  TestRun,
+} from "../shared/api";
+import type { Decision, TaskStatus } from "../shared/lifecycle";
+import { DEFAULT_MODEL_LEVEL, type ModelLevel, type PhaseModels } from "../shared/models";
 import { artifactUrl } from "./report";
-import type { Autonomy, Decision, TaskStatus } from "../shared/lifecycle";
+
+export class DuplicateTicketError extends Error {
+  constructor(
+    readonly ticketKey: string,
+    readonly taskId: string,
+  ) {
+    super(`Ticket ${ticketKey} already has task ${taskId}`);
+  }
+}
 
 const SCHEMA = `
 CREATE SEQUENCE IF NOT EXISTS event_seq;
@@ -22,6 +48,46 @@ CREATE TABLE IF NOT EXISTS tasks (
   updated_at TIMESTAMP NOT NULL DEFAULT now()
 );
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS autonomy VARCHAR DEFAULT 'supervised';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS ticket_key VARCHAR;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS model_level VARCHAR DEFAULT 'deep';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS phase_models JSON DEFAULT '{}';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS branch VARCHAR;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS worktree VARCHAR;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS pr_number INTEGER;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS attempts INTEGER DEFAULT 0;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS cost_usd DOUBLE DEFAULT 0;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS context JSON DEFAULT '{}';
+-- v1 stages with human gates map onto the autonomous lifecycle.
+UPDATE tasks SET status = CASE status
+  WHEN 'awaiting_scope_approval' THEN 'scoping'
+  WHEN 'browser_verifying' THEN 'browser_check'
+  WHEN 'awaiting_merge_approval' THEN 'pr'
+  WHEN 'merge_queue' THEN 'merging'
+  WHEN 'retro' THEN 'done'
+  ELSE status END
+WHERE status IN ('awaiting_scope_approval', 'browser_verifying', 'awaiting_merge_approval', 'merge_queue', 'retro');
+CREATE TABLE IF NOT EXISTS agent_runs (
+  id VARCHAR PRIMARY KEY,
+  task_id VARCHAR NOT NULL,
+  stage VARCHAR NOT NULL,
+  kind VARCHAR NOT NULL,
+  status VARCHAR NOT NULL,
+  model VARCHAR,
+  session_id VARCHAR,
+  cost_usd DOUBLE NOT NULL DEFAULT 0,
+  turns INTEGER NOT NULL DEFAULT 0,
+  log_path VARCHAR,
+  output JSON,
+  summary VARCHAR,
+  started_at TIMESTAMP NOT NULL DEFAULT now(),
+  ended_at TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS leases (
+  resource VARCHAR PRIMARY KEY,
+  task_id VARCHAR,
+  pid INTEGER,
+  acquired_at TIMESTAMP NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS events (
   id BIGINT PRIMARY KEY DEFAULT nextval('event_seq'),
   task_id VARCHAR,
@@ -136,12 +202,24 @@ export class FactoryDb {
     await this.exec("INSERT INTO events (task_id, type, payload) VALUES ($1, $2, $3)", [taskId, type, JSON.stringify(payload)]);
   }
 
-  async createTask(input: { title: string; description: string; autonomy?: Autonomy }, status: TaskStatus = "backlog", by = "human"): Promise<Task> {
+  async createTask(
+    input: { title: string; description: string; ticketKey?: string; modelLevel?: ModelLevel; phaseModels?: PhaseModels },
+    status: TaskStatus = "backlog",
+    by = "human",
+  ): Promise<Task> {
     const id = crypto.randomUUID();
-    const autonomy = input.autonomy ?? "supervised";
+    const modelLevel = input.modelLevel ?? DEFAULT_MODEL_LEVEL;
+    const ticketKey = input.ticketKey ?? null;
     await this.tx(async () => {
-      await this.exec("INSERT INTO tasks (id, title, description, status, autonomy) VALUES ($1, $2, $3, $4, $5)", [id, input.title, input.description, status, autonomy]);
-      await this.event(id, "task_created", { title: input.title, status, autonomy, by });
+      if (ticketKey) {
+        // One task per ticket: a second one would reuse the worktree and the branch (v2 §4.1).
+        const [existing] = await this.all("SELECT id FROM tasks WHERE ticket_key = $1", [ticketKey]);
+        if (existing) throw new DuplicateTicketError(ticketKey, String(existing.id));
+      }
+      await this.exec("INSERT INTO tasks (id, title, description, status, ticket_key, model_level, phase_models) VALUES ($1, $2, $3, $4, $5, $6, $7)", [
+        id, input.title, input.description, status, ticketKey, modelLevel, JSON.stringify(input.phaseModels ?? {}),
+      ]);
+      await this.event(id, "task_created", { title: input.title, status, ticketKey, modelLevel, by });
     });
     const task = await this.getTask(id);
     if (!task) throw new Error(`task ${id} vanished after insert`);
@@ -150,9 +228,9 @@ export class FactoryDb {
 
   async listTasks(): Promise<TaskSummary[]> {
     const rows = await this.all(`
-      SELECT t.id, t.title, t.status, t.autonomy, strftime(t.updated_at, '%Y-%m-%dT%H:%M:%S') AS updated_at,
+      SELECT t.id, t.title, t.ticket_key, t.status, t.model_level, t.attempts, t.cost_usd, strftime(t.updated_at, '%Y-%m-%dT%H:%M:%S') AS updated_at,
              (SELECT count(*) FROM artifacts a WHERE a.task_id = t.id AND a.kind = 'screenshot')::INTEGER AS screenshot_count
-      FROM tasks t ORDER BY t.updated_at DESC, t.created_at DESC`);
+      FROM tasks t ORDER BY t.updated_at DESC, t.created_at DESC, t.id`);
     return rows.map(toSummary);
   }
 
@@ -163,19 +241,21 @@ export class FactoryDb {
        FROM tasks t WHERE t.id = $1`,
       [id],
     );
-    return row ? { ...toSummary(row), description: String(row.description), createdAt: String(row.created_at) } : null;
+    return row ? toTask(row) : null;
   }
 
   async getTaskDetail(id: string): Promise<TaskDetail | null> {
     const task = await this.getTask(id);
     if (!task) return null;
-    const [artifacts, feedback, events] = await Promise.all([
+    const [agentRuns, artifacts, feedback, events] = await Promise.all([
+      this.listAgentRuns(id),
       this.all("SELECT * REPLACE (strftime(created_at, '%Y-%m-%dT%H:%M:%S') AS created_at) FROM artifacts WHERE task_id = $1 ORDER BY created_at, label", [id]),
       this.all("SELECT * REPLACE (strftime(created_at, '%Y-%m-%dT%H:%M:%S') AS created_at) FROM feedback WHERE task_id = $1 ORDER BY created_at", [id]),
       this.all("SELECT id::INTEGER AS id, type, payload, strftime(ts, '%Y-%m-%dT%H:%M:%S') AS ts FROM events WHERE task_id = $1 ORDER BY id", [id]),
     ]);
     return {
       task,
+      agentRuns,
       artifacts: artifacts.map(toArtifact),
       feedback: feedback.map(toFeedback),
       events: events.map((e): TaskEvent => ({ id: Number(e.id), type: String(e.type), payload: parseJson(e.payload), ts: String(e.ts) })),
@@ -193,17 +273,70 @@ export class FactoryDb {
     return toArtifact(row!);
   }
 
-  /** Change how much the factory may do on this task without a human. */
-  async setAutonomy(taskId: string, autonomy: Autonomy, by = "human"): Promise<Task | null> {
+  /** Change which models run a task: its level, and per-phase overrides (`clear` drops overrides). */
+  async setModels(taskId: string, change: { modelLevel?: ModelLevel; phaseModels?: PhaseModels; clear?: string[] }, by = "human"): Promise<Task | null> {
     const task = await this.getTask(taskId);
     if (!task) return null;
-    if (task.autonomy !== autonomy) {
-      await this.tx(async () => {
-        await this.exec("UPDATE tasks SET autonomy = $1, updated_at = now() WHERE id = $2", [autonomy, taskId]);
-        await this.event(taskId, "autonomy_changed", { from: task.autonomy, to: autonomy, by });
-      });
-    }
+    const phaseModels: Record<string, string> = { ...task.phaseModels, ...change.phaseModels };
+    for (const phase of change.clear ?? []) delete phaseModels[phase];
+    const modelLevel = change.modelLevel ?? task.modelLevel;
+    await this.tx(async () => {
+      await this.exec("UPDATE tasks SET model_level = $1, phase_models = $2, updated_at = now() WHERE id = $3", [modelLevel, JSON.stringify(phaseModels), taskId]);
+      await this.event(taskId, "models_changed", { from: { modelLevel: task.modelLevel, phaseModels: task.phaseModels }, to: { modelLevel, phaseModels }, by });
+    });
     return this.getTask(taskId);
+  }
+
+  /** Ids of tasks in these stages, longest-waiting first (full timestamp precision). */
+  async taskQueue(statuses: readonly TaskStatus[]): Promise<string[]> {
+    if (statuses.length === 0) return [];
+    const placeholders = statuses.map((_, i) => `$${i + 1}`).join(", ");
+    const rows = await this.all(`SELECT id FROM tasks WHERE status IN (${placeholders}) ORDER BY updated_at, created_at, id`, [...statuses]);
+    return rows.map((r) => String(r.id));
+  }
+
+  /** Public so the orchestrator can record its own events (decisions, skipped captures). */
+  async recordEvent(taskId: string, type: string, payload: Record<string, unknown>): Promise<void> {
+    await this.event(taskId, type, payload);
+  }
+
+  /**
+   * Move a task only if it is still in `from` (compare-and-set), so two writers cannot both move it.
+   * Returns false when the stage had already changed.
+   */
+  async moveTask(taskId: string, from: TaskStatus, to: TaskStatus, by = "factory"): Promise<boolean> {
+    if (from === to) return true;
+    return this.tx(async () => {
+      const moved = await this.all("UPDATE tasks SET status = $1, updated_at = now() WHERE id = $2 AND status = $3 RETURNING id", [to, taskId, from]);
+      if (moved.length === 0) return false;
+      await this.event(taskId, "status_changed", { from, to, by });
+      return true;
+    });
+  }
+
+  /** Update working fields. `context` merges into the stored context; a key set to undefined is removed. */
+  async updateTask(
+    taskId: string,
+    patch: { title?: string; attempts?: number; branch?: string | null; worktree?: string | null; prNumber?: number | null; context?: Partial<TaskContext> },
+  ): Promise<void> {
+    await this.tx(async () => {
+      const [row] = await this.all("SELECT context FROM tasks WHERE id = $1", [taskId]);
+      if (!row) throw new Error(`Task ${taskId} not found`);
+      const sets: string[] = ["updated_at = now()"];
+      const params: Param[] = [];
+      const set = (column: string, value: Param) => {
+        params.push(value);
+        sets.push(`${column} = $${params.length}`);
+      };
+      if (patch.title !== undefined) set("title", patch.title);
+      if (patch.attempts !== undefined) set("attempts", patch.attempts);
+      if (patch.branch !== undefined) set("branch", patch.branch);
+      if (patch.worktree !== undefined) set("worktree", patch.worktree);
+      if (patch.prNumber !== undefined) set("pr_number", patch.prNumber);
+      if (patch.context) set("context", JSON.stringify(mergeContext(parseJson(row.context) as TaskContext, patch.context)));
+      params.push(taskId);
+      await this.exec(`UPDATE tasks SET ${sets.join(", ")} WHERE id = $${params.length}`, params);
+    });
   }
 
   async artifactBelongsTo(artifactId: string, taskId: string): Promise<boolean> {
@@ -211,8 +344,9 @@ export class FactoryDb {
   }
 
   /**
-   * Record a human decision. Moves the task to `nextStatus` and, for "request_changes",
-   * saves the comment as a learning (SPEC §9: human rejections feed the improvement loop).
+   * Record a decision and move the task to `nextStatus`. A move (retry or changes) resets the attempt count
+   * and the decider, and request changes adds the comment to the feedback the next phase reads.
+   * Comments are not saved as learnings: v2 found nearly all of them task-specific noise (lesson 37).
    */
   async recordFeedback(
     task: Task,
@@ -227,19 +361,85 @@ export class FactoryDb {
       ]);
       await this.event(task.id, "human_feedback", { feedbackId: id, decision: input.decision, artifactId: input.artifactId, by });
       if (nextStatus !== task.status) {
-        await this.exec("UPDATE tasks SET status = $1, updated_at = now() WHERE id = $2", [nextStatus, task.id]);
+        const context = mergeContext(task.context, {
+          deciderUsed: [],
+          escalation: undefined,
+          ...(input.decision === "request_changes" ? { feedback: [`A person asked for changes: ${input.comment}`] } : {}),
+        });
+        await this.exec("UPDATE tasks SET status = $1, attempts = 0, context = $2, updated_at = now() WHERE id = $3", [nextStatus, JSON.stringify(context), task.id]);
         await this.event(task.id, "status_changed", { from: task.status, to: nextStatus, by });
       } else {
         await this.exec("UPDATE tasks SET updated_at = now() WHERE id = $1", [task.id]);
       }
-      if (input.decision === "request_changes") {
-        await this.exec("INSERT INTO learnings (id, source_task_id, source, summary, evidence) VALUES ($1, $2, 'human_feedback', $3, $4)", [
-          crypto.randomUUID(), task.id, input.comment, JSON.stringify({ feedbackId: id, artifactId: input.artifactId, status: task.status }),
-        ]);
-      }
     });
     const [row] = await this.all("SELECT * REPLACE (strftime(created_at, '%Y-%m-%dT%H:%M:%S') AS created_at) FROM feedback WHERE id = $1", [id]);
     return toFeedback(row!);
+  }
+
+  /* ------------------------------ Agent runs ------------------------------ */
+
+  async startAgentRun(taskId: string, stage: TaskStatus, kind: string, model: string | null = null): Promise<AgentRun> {
+    const id = crypto.randomUUID();
+    await this.tx(async () => {
+      await this.exec("INSERT INTO agent_runs (id, task_id, stage, kind, status, model) VALUES ($1, $2, $3, $4, 'running', $5)", [id, taskId, stage, kind, model]);
+      await this.event(taskId, "run_started", { runId: id, stage, kind, model });
+    });
+    return (await this.getAgentRun(id))!;
+  }
+
+  /** Close a run. Its cost rolls up into the task in the same transaction. */
+  async finishAgentRun(
+    id: string,
+    outcome: { status: Exclude<AgentRunStatus, "running">; costUsd?: number; turns?: number; sessionId?: string | null; output?: unknown; summary?: string | null; logPath?: string | null },
+  ): Promise<AgentRun> {
+    await this.tx(async () => {
+      const [row] = await this.all("SELECT task_id FROM agent_runs WHERE id = $1", [id]);
+      if (!row) throw new Error(`Run ${id} not found`);
+      const cost = outcome.costUsd ?? 0;
+      await this.exec(
+        "UPDATE agent_runs SET status = $1, cost_usd = $2, turns = $3, session_id = $4, output = $5, summary = $6, log_path = $7, ended_at = now() WHERE id = $8",
+        [outcome.status, cost, outcome.turns ?? 0, outcome.sessionId ?? null, outcome.output === undefined ? null : JSON.stringify(outcome.output), outcome.summary ?? null, outcome.logPath ?? null, id],
+      );
+      if (cost > 0) await this.exec("UPDATE tasks SET cost_usd = cost_usd + $1 WHERE id = $2", [cost, String(row.task_id)]);
+      await this.event(String(row.task_id), "run_finished", { runId: id, status: outcome.status, costUsd: cost });
+    });
+    return (await this.getAgentRun(id))!;
+  }
+
+  async getAgentRun(id: string): Promise<AgentRun | null> {
+    const [row] = await this.all(`SELECT * ${RUN_TIMES} FROM agent_runs WHERE id = $1`, [id]);
+    return row ? toAgentRun(row) : null;
+  }
+
+  async listAgentRuns(taskId?: string, limit = 100): Promise<AgentRun[]> {
+    const where = taskId ? "WHERE task_id = $1" : "";
+    const rows = await this.all(`SELECT * ${RUN_TIMES} FROM agent_runs ${where} ORDER BY started_at DESC, id LIMIT ${Math.max(1, Math.floor(limit))}`, taskId ? [taskId] : []);
+    return rows.map(toAgentRun);
+  }
+
+  async hasRunningAgentRun(taskId: string): Promise<boolean> {
+    return (await this.all("SELECT 1 FROM agent_runs WHERE task_id = $1 AND status = 'running'", [taskId])).length > 0;
+  }
+
+  /* ------------------------------ Leases ------------------------------ */
+
+  /** Take a shared resource (the local environment). False when someone else holds it. */
+  async acquireLease(resource: string, taskId: string | null, pid: number | null): Promise<boolean> {
+    const rows = await this.all("INSERT INTO leases (resource, task_id, pid) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING resource", [resource, taskId, pid]);
+    return rows.length > 0;
+  }
+
+  async updateLeasePid(resource: string, pid: number): Promise<void> {
+    await this.exec("UPDATE leases SET pid = $1 WHERE resource = $2", [pid, resource]);
+  }
+
+  async getLease(resource: string): Promise<{ taskId: string | null; pid: number | null } | null> {
+    const [row] = await this.all("SELECT task_id, pid FROM leases WHERE resource = $1", [resource]);
+    return row ? { taskId: row.task_id == null ? null : String(row.task_id), pid: row.pid == null ? null : Number(row.pid) } : null;
+  }
+
+  async releaseLease(resource: string): Promise<void> {
+    await this.exec("DELETE FROM leases WHERE resource = $1", [resource]);
   }
 
   /* ------------------------------ Test runs ------------------------------ */
@@ -270,8 +470,9 @@ export class FactoryDb {
 
   /** Runs left 'running' by a server that died can never finish; mark them as errors on startup. */
   async failInterruptedRuns(): Promise<number> {
-    const rows = await this.all("UPDATE test_runs SET status = 'error', ended_at = now() WHERE status = 'running' RETURNING id");
-    return rows.length;
+    const tests = await this.all("UPDATE test_runs SET status = 'error', ended_at = now() WHERE status = 'running' RETURNING id");
+    const agents = await this.all("UPDATE agent_runs SET status = 'error', summary = 'The factory stopped during this run', ended_at = now() WHERE status = 'running' RETURNING id");
+    return tests.length + agents.length;
   }
 
   async listRuns(limit = 50): Promise<TestRun[]> {
@@ -320,11 +521,55 @@ function toSummary(r: Row): TaskSummary {
   return {
     id: String(r.id),
     title: String(r.title),
+    ticketKey: r.ticket_key == null ? null : String(r.ticket_key),
     status: r.status as TaskStatus,
-    autonomy: (r.autonomy ?? "supervised") as Autonomy,
+    modelLevel: (r.model_level ?? DEFAULT_MODEL_LEVEL) as ModelLevel,
+    attempts: Number(r.attempts ?? 0),
+    costUsd: Number(r.cost_usd ?? 0),
     screenshotCount: Number(r.screenshot_count ?? 0),
     updatedAt: String(r.updated_at),
   };
+}
+
+function toTask(r: Row): Task {
+  return {
+    ...toSummary(r),
+    description: String(r.description),
+    phaseModels: parseJson(r.phase_models) as Task["phaseModels"],
+    branch: r.branch == null ? null : String(r.branch),
+    worktree: r.worktree == null ? null : String(r.worktree),
+    prNumber: r.pr_number == null ? null : Number(r.pr_number),
+    context: parseJson(r.context) as TaskContext,
+    createdAt: String(r.created_at),
+  };
+}
+
+function toAgentRun(r: Row): AgentRun {
+  return {
+    id: String(r.id),
+    taskId: String(r.task_id),
+    stage: r.stage as TaskStatus,
+    kind: String(r.kind),
+    status: r.status as AgentRunStatus,
+    model: r.model == null ? null : String(r.model),
+    costUsd: Number(r.cost_usd ?? 0),
+    turns: Number(r.turns ?? 0),
+    summary: r.summary == null ? null : String(r.summary),
+    output: typeof r.output === "string" ? (JSON.parse(r.output) as unknown) : null,
+    logPath: r.log_path == null ? null : String(r.log_path),
+    startedAt: String(r.started_at),
+    endedAt: r.ended_at == null ? null : String(r.ended_at),
+  };
+}
+
+/** Merge a patch into a task context; keys set to undefined are removed. */
+export function mergeContext(current: TaskContext, patch: Partial<TaskContext>): TaskContext {
+  const next: Record<string, unknown> = { ...current };
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) delete next[key];
+    else next[key] = value;
+  }
+  return next as TaskContext;
 }
 
 function toArtifact(r: Row): Artifact {

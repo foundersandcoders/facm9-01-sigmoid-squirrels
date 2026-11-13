@@ -1,6 +1,5 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { effectiveAutonomy, humanGates, pipelineFor, pipelinePosition } from "./lifecycle";
 import { classifyRisk, matchesGlob, RiskPolicy, type FileChange } from "./risk";
 
 const policy = RiskPolicy.parse(JSON.parse(readFileSync("factory.policy.json", "utf8")));
@@ -48,33 +47,10 @@ describe("classifyRisk with the project policy", () => {
     expect(classifyRisk([mod("src/a.ts", 401)], policy).reasons).toEqual(["Changes 401 lines (limit 400)"]);
     expect(classifyRisk(Array.from({ length: 21 }, (_, i) => mod(`src/f${i}.ts`, 1)), policy).reasons).toEqual(["Changes 21 files (limit 20)"]);
   });
-});
 
-describe("autonomy modes", () => {
-  it("define which human gates apply", () => {
-    expect([...humanGates("supervised")]).toEqual(["awaiting_scope_approval", "awaiting_merge_approval"]);
-    expect([...humanGates("signoff")]).toEqual(["awaiting_merge_approval"]);
-    expect([...humanGates("autonomous")]).toEqual([]);
-  });
-
-  it("fall back to a sign-off when an autonomous change is high risk", () => {
-    expect(effectiveAutonomy("autonomous", "high")).toBe("signoff");
-    expect(effectiveAutonomy("autonomous", "low")).toBe("autonomous");
-    expect(effectiveAutonomy("supervised", "low")).toBe("supervised");
-  });
-
-  it("shape the pipeline each task sees", () => {
-    expect(pipelineFor("supervised")).toHaveLength(12);
-    expect(pipelineFor("signoff").map((s) => s.label)).toContain("Sign-off");
-    expect(pipelineFor("signoff").map((s) => s.status)).not.toContain("awaiting_scope_approval");
-    expect(pipelineFor("autonomous").filter((s) => s.actor === "human")).toEqual([]);
-    expect(pipelinePosition("browser_verifying", "autonomous").next?.status).toBe("merge_queue");
-    expect(pipelinePosition("browser_verifying", "signoff").next?.label).toBe("Sign-off");
-  });
-
-  it("still show a skipped gate if the task is sitting in it (mode changed mid-flight)", () => {
-    const pos = pipelinePosition("awaiting_scope_approval", "autonomous");
-    expect(pos.index).toBeGreaterThan(-1);
-    expect(pos.stage.status).toBe("awaiting_scope_approval");
+  it("does not count tests the factory wrote and locked, unless they are deleted", () => {
+    const spec = "src/verify/specs/TaskTable.verify.ts";
+    expect(classifyRisk([mod(spec)], policy, { lockedFiles: [spec] }).level).toBe("low");
+    expect(classifyRisk([{ path: spec, status: "deleted", added: 0, removed: 5 }], policy, { lockedFiles: [spec] }).level).toBe("high");
   });
 });

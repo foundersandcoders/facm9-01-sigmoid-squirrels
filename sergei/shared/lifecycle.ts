@@ -1,47 +1,106 @@
-/** Task lifecycle shared by the server and the dashboard. Mirrors SPEC §4. */
+/**
+ * Task lifecycle shared by the server, the CLI and the dashboard (BUILD-SPEC v2 §3, without the human gates).
+ *
+ * The factory runs fully autonomously: every stage is an agent or the factory itself. The only stop is
+ * `escalated`, where a person or the conductor agent (through the CLI) decides. Pure: no I/O.
+ */
 export const TASK_STATUSES = [
   "backlog",
   "scoping",
-  "awaiting_scope_approval",
   "design",
   "test_writing",
   "implementing",
   "reviewing",
-  "browser_verifying",
-  "awaiting_merge_approval",
-  "merge_queue",
-  "retro",
+  "browser_check",
+  "pr",
+  "merging",
   "done",
   "escalated",
 ] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
-/** Statuses where the pipeline is waiting on a human decision. */
-export const AWAITING_HUMAN: ReadonlySet<TaskStatus> = new Set([
-  "awaiting_scope_approval",
-  "awaiting_merge_approval",
-  "escalated",
+/** Stages the orchestrator loop works on. */
+export const FACTORY_STAGES: ReadonlySet<TaskStatus> = new Set([
+  "backlog",
+  "scoping",
+  "design",
+  "test_writing",
+  "implementing",
+  "reviewing",
+  "browser_check",
+  "pr",
+  "merging",
 ]);
+
+/** Statuses where the pipeline waits for a decision. */
+export const AWAITING_HUMAN: ReadonlySet<TaskStatus> = new Set(["escalated"]);
+
+/** Stages in which the task's worktree holds code changes. */
+const CODE_STAGES: ReadonlySet<TaskStatus> = new Set(["implementing", "reviewing", "browser_check", "pr", "merging"]);
+
+export function isTaskStatus(value: string): value is TaskStatus {
+  return (TASK_STATUSES as readonly string[]).includes(value);
+}
+
+/** Where a stage goes when its check passes. */
+export function afterSuccess(stage: TaskStatus, opts: { needsBrowser?: boolean } = {}): TaskStatus {
+  switch (stage) {
+    case "backlog":
+      return "scoping";
+    case "scoping":
+      return "design";
+    case "design":
+      return "test_writing";
+    case "test_writing":
+      return "implementing";
+    case "implementing":
+      return "reviewing";
+    case "reviewing":
+      return opts.needsBrowser ? "browser_check" : "pr";
+    case "browser_check":
+      return "pr";
+    case "pr":
+      return "merging";
+    case "merging":
+      return "done";
+    case "done":
+    case "escalated":
+      return stage;
+  }
+}
+
+/**
+ * Where a stage goes when its check fails, after `attempts` failures (already counted).
+ * Fixable failures loop back to the stage that can fix them; at the limit, or for anything else, escalate.
+ */
+export function afterFailure(stage: TaskStatus, attempts: number, maxAttempts: number): TaskStatus {
+  if (attempts >= maxAttempts) return "escalated";
+  switch (stage) {
+    case "test_writing":
+      return "test_writing";
+    case "implementing":
+    case "reviewing":
+    case "browser_check":
+    case "merging":
+      return "implementing";
+    default:
+      return "escalated";
+  }
+}
 
 export type Decision = "approve" | "request_changes" | "comment";
 
-/** Where a human decision sends the task. Missing entry = decision not allowed in that status. */
-export const DECISION_TRANSITIONS: Record<Exclude<Decision, "comment">, Partial<Record<TaskStatus, TaskStatus>>> = {
-  approve: {
-    awaiting_scope_approval: "design",
-    awaiting_merge_approval: "merge_queue",
-    escalated: "backlog",
-  },
-  request_changes: {
-    awaiting_scope_approval: "scoping",
-    awaiting_merge_approval: "implementing",
-    escalated: "backlog",
-  },
-};
-
-export function nextStatusFor(status: TaskStatus, decision: Decision): TaskStatus | null {
+/**
+ * Where a decision sends a task. `null`: not allowed (only escalated tasks take approve or request changes).
+ * Approve retries the stage that escalated. Request changes goes to implement when code exists
+ * (v2 lesson 14), else back to the stage that escalated, with the comment as feedback.
+ */
+export function afterDecision(status: TaskStatus, decision: Decision, escalatedFrom: TaskStatus | null): TaskStatus | null {
   if (decision === "comment") return status;
-  return DECISION_TRANSITIONS[decision][status] ?? null;
+  if (status !== "escalated") return null;
+  const retry = escalatedFrom && FACTORY_STAGES.has(escalatedFrom) ? escalatedFrom : "backlog";
+  if (decision === "approve") return retry;
+  return CODE_STAGES.has(retry) ? "implementing" : retry;
 }
 
 export function statusLabel(status: TaskStatus): string {
@@ -50,7 +109,7 @@ export function statusLabel(status: TaskStatus): string {
 
 /* ------------------------------ Pipeline view ------------------------------ */
 
-export type Actor = "agent" | "human" | "system";
+export type Actor = "agent" | "system";
 
 export interface Stage {
   status: TaskStatus;
@@ -62,78 +121,41 @@ export interface Stage {
 
 /** The happy path, in order. `escalated` sits outside it. */
 export const PIPELINE: readonly Stage[] = [
-  { status: "backlog", label: "Backlog", actor: "system", doing: "Waiting for the orchestrator to pick it up" },
-  { status: "scoping", label: "Scoping", actor: "agent", doing: "Scoping agent writes testable acceptance criteria" },
-  { status: "awaiting_scope_approval", label: "Scope review", actor: "human", doing: "Approve the scope or request changes" },
-  { status: "design", label: "Design", actor: "agent", doing: "Design agent plans types, files and tests" },
-  { status: "test_writing", label: "Tests", actor: "agent", doing: "Test writer adds failing tests, then locks them" },
-  { status: "implementing", label: "Implement", actor: "agent", doing: "Implementer codes until pnpm verify passes" },
-  { status: "reviewing", label: "Review", actor: "agent", doing: "Reviewers check correctness, security and simplicity" },
-  { status: "browser_verifying", label: "Browser check", actor: "agent", doing: "Browser verifier runs Playwright and takes screenshots" },
-  { status: "awaiting_merge_approval", label: "Merge review", actor: "human", doing: "Review screenshots, then approve or request changes" },
-  { status: "merge_queue", label: "Merge", actor: "system", doing: "Rebase, re-run pnpm verify, merge" },
-  { status: "retro", label: "Retro", actor: "agent", doing: "Retro agent records learnings" },
-  { status: "done", label: "Done", actor: "system", doing: "Shipped" },
+  { status: "backlog", label: "Backlog", actor: "system", doing: "Waiting for a worktree" },
+  { status: "scoping", label: "Scope", actor: "agent", doing: "Scoping agent writes the solution doc and testable acceptance criteria" },
+  { status: "design", label: "Design", actor: "agent", doing: "Design agent writes the task list and the browser plan" },
+  { status: "test_writing", label: "Tests", actor: "agent", doing: "Test writer adds failing tests; the factory checks they fail, then locks them" },
+  { status: "implementing", label: "Implement", actor: "agent", doing: "Implementer makes the locked tests pass; the factory runs the gate" },
+  { status: "reviewing", label: "Review", actor: "agent", doing: "Read-only reviewer checks correctness, integration risk and simplicity" },
+  { status: "browser_check", label: "Browser check", actor: "agent", doing: "Browser agent checks each acceptance criterion in the running app" },
+  { status: "pr", label: "Pull request", actor: "system", doing: "Commit, push and open the pull request" },
+  { status: "merging", label: "Merge", actor: "system", doing: "Merge when risk is normal and the checks are green" },
+  { status: "done", label: "Done", actor: "system", doing: "Merged" },
 ];
 
 export const ESCALATED_STAGE: Stage = {
   status: "escalated",
   label: "Escalated",
-  actor: "human",
-  doing: "Retries or budget ran out; decide whether to re-scope or retry",
+  actor: "system",
+  doing: "Stopped by retries, budget or risk. Retry the stage or request changes",
 };
 
+/** The pipeline as a task sees it: the browser check is left out when the change is known not to be visible. */
+export function pipelineFor(opts: { needsBrowser?: boolean; current?: TaskStatus } = {}): Stage[] {
+  return PIPELINE.filter((s) => s.status !== "browser_check" || opts.needsBrowser !== false || opts.current === "browser_check");
+}
+
 export interface PipelinePosition {
-  /** 0-based index in PIPELINE, or -1 when escalated. */
+  /** 0-based index in the pipeline, or -1 when escalated. */
   index: number;
   total: number;
   stage: Stage;
   next: Stage | null;
 }
 
-export function pipelinePosition(status: TaskStatus, mode: Autonomy = "supervised"): PipelinePosition {
-  const stages = pipelineFor(mode, status);
+export function pipelinePosition(status: TaskStatus, opts: { needsBrowser?: boolean } = {}): PipelinePosition {
+  const stages = pipelineFor({ ...opts, current: status });
   const index = stages.findIndex((s) => s.status === status);
-  if (index === -1) return { index: -1, total: stages.length, stage: ESCALATED_STAGE, next: stages[0] ?? null };
+  if (index === -1) return { index: -1, total: stages.length, stage: ESCALATED_STAGE, next: null };
   return { index, total: stages.length, stage: stages[index]!, next: stages[index + 1] ?? null };
-}
-
-/* ------------------------------ Autonomy ------------------------------ */
-
-/** Chosen per task: how much the factory may do without a human. */
-export const AUTONOMY_MODES = ["supervised", "signoff", "autonomous"] as const;
-export type Autonomy = (typeof AUTONOMY_MODES)[number];
-
-export const AUTONOMY_INFO: Record<Autonomy, { label: string; summary: string }> = {
-  supervised: { label: "Supervised", summary: "You approve the scope, then sign off after browser verification." },
-  signoff: { label: "Sign-off only", summary: "Runs on its own; you sign off once, after browser verification." },
-  autonomous: {
-    label: "Fully autonomous",
-    summary: "Ships to staging without review, unless the change touches code that always needs a human.",
-  },
-};
-
-/** The human gates a task in this mode must stop at. */
-export function humanGates(mode: Autonomy): ReadonlySet<TaskStatus> {
-  if (mode === "supervised") return new Set(["awaiting_scope_approval", "awaiting_merge_approval"]);
-  if (mode === "signoff") return new Set(["awaiting_merge_approval"]);
-  return new Set();
-}
-
-/**
- * Autonomous tasks whose change is high risk fall back to a sign-off (SPEC §15.2);
- * the other modes already include one.
- */
-export function effectiveAutonomy(mode: Autonomy, risk: "low" | "high" | null): Autonomy {
-  return mode === "autonomous" && risk === "high" ? "signoff" : mode;
-}
-
-/** The pipeline as a task in this mode experiences it: skipped human gates are removed. */
-export function pipelineFor(mode: Autonomy, current?: TaskStatus): Stage[] {
-  const gates = humanGates(mode);
-  return PIPELINE.filter((s) => s.actor !== "human" || gates.has(s.status) || s.status === current).map((s) =>
-    mode === "signoff" && s.status === "awaiting_merge_approval"
-      ? { ...s, label: "Sign-off", doing: "Watch the browser verification, then sign off or request changes" }
-      : s,
-  );
 }

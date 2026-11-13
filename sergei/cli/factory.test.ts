@@ -37,9 +37,9 @@ const json = async <T>(argv: string[], env?: Record<string, string>) => {
 
 describe("factory CLI", () => {
   it("adds a task and lists it, as JSON", async () => {
-    const add = await json<Task>(["add", "--title", "Build login", "--autonomy", "autonomous"]);
+    const add = await json<Task>(["add", "--title", "Build login", "--ticket", "#4", "--level", "fast", "--phase", "implementing=claude-opus-5-5"]);
     expect(add.code).toBe(EXIT.ok);
-    expect(add.data).toMatchObject({ title: "Build login", status: "backlog", autonomy: "autonomous" });
+    expect(add.data).toMatchObject({ title: "Build login", status: "backlog", ticketKey: "#4", modelLevel: "fast", phaseModels: { implementing: "claude-opus-5-5" } });
 
     const list = await json<TaskSummary[]>(["list"]);
     expect(list.data.map((t) => t.id)).toEqual([add.data.id]);
@@ -48,7 +48,7 @@ describe("factory CLI", () => {
   it("prints a readable table without --json", async () => {
     await db.createTask({ title: "Readable", description: "" });
     const r = await cli(["list"]);
-    expect(r.out).toMatch(/^ID\s+STATUS\s+AUTONOMY\s+UPDATED\s+TITLE/);
+    expect(r.out).toMatch(/^ID\s+STATUS\s+LEVEL\s+TRIES\s+COST\s+TICKET\s+TITLE/);
     expect(r.out).toContain("Readable");
   });
 
@@ -85,7 +85,9 @@ describe("factory CLI", () => {
   describe("exit codes", () => {
     it("2 for invalid input, before calling the API", async () => {
       expect((await cli(["add"])).code).toBe(EXIT.invalid);
-      expect((await cli(["add", "--title", "x", "--autonomy", "yolo"])).code).toBe(EXIT.invalid);
+      expect((await cli(["add", "--title", "x", "--level", "yolo"])).code).toBe(EXIT.invalid);
+      expect((await cli(["add", "--title", "x", "--phase", "cooking=claude-opus-5-5"])).code).toBe(EXIT.invalid);
+      expect((await cli(["add", "--title", "x", "--phase", "implementing"])).code).toBe(EXIT.invalid);
       expect((await cli(["show"])).code).toBe(EXIT.invalid);
       expect((await cli(["frobnicate"])).code).toBe(EXIT.invalid);
       expect((await cli(["list", "--bogus"])).code).toBe(EXIT.invalid);
@@ -112,14 +114,17 @@ describe("factory CLI", () => {
       expect((await db.getTask(task.id))?.status).toBe("implementing");
     });
 
-    it("5 when an agent tries to loosen autonomy; tightening is allowed", async () => {
-      const task = await db.createTask({ title: "x", description: "", autonomy: "signoff" });
-      const agent = { FACTORY_ACTOR: "agent:conductor" };
-      const loosen = await json<{ error: string }>(["autonomy", task.id, "autonomous"], agent);
-      expect(loosen.code).toBe(EXIT.refused);
-      expect(loosen.data.error).toMatch(/only a person can/);
-      expect((await cli(["autonomy", task.id, "supervised"], agent)).code).toBe(EXIT.ok);
-      expect((await cli(["autonomy", task.id, "autonomous"])).code).toBe(EXIT.ok);
+    it("4 for a second task on the same ticket", async () => {
+      expect((await cli(["add", "--title", "a", "--ticket", "#9"])).code).toBe(EXIT.ok);
+      const again = await json<{ error: string }>(["add", "--title", "b", "--ticket", "#9"]);
+      expect(again.code).toBe(EXIT.conflict);
+      expect(again.data.error).toMatch(/#9 already has task/);
+    });
+
+    it("1 when the server runs no orchestrator", async () => {
+      const task = await db.createTask({ title: "x", description: "" });
+      expect((await cli(["start"])).code).toBe(EXIT.failed);
+      expect((await cli(["step", task.id])).code).toBe(EXIT.failed);
     });
 
     it("1 when the API is unreachable", async () => {
@@ -131,6 +136,26 @@ describe("factory CLI", () => {
       });
       expect(r).toBe(EXIT.failed);
     });
+  });
+
+  it("shows and changes a task's models, recording the agent", async () => {
+    const task = await db.createTask({ title: "x", description: "" });
+    const shown = await json<{ modelLevel: string; plan: Record<string, string> }>(["models", task.id]);
+    expect(shown.data.plan).toMatchObject({ scoping: "claude-fable-5-2", implementing: "claude-opus-5-5" });
+
+    const agent = { FACTORY_ACTOR: "agent:conductor" };
+    const changed = await json<{ modelLevel: string; plan: Record<string, string> }>(["models", task.id, "--level", "balanced", "--phase", "design=claude-fable-5-2"], agent);
+    expect(changed.data.modelLevel).toBe("balanced");
+    expect(changed.data.plan).toMatchObject({ scoping: "claude-opus-5-5", design: "claude-fable-5-2", implementing: "claude-sonnet-5-5" });
+    expect((await cli(["models", task.id, "--clear", "design"])).out).not.toContain("override");
+
+    const detail = await json<TaskDetail>(["show", task.id]);
+    expect(detail.data.events.find((e) => e.type === "models_changed")).toMatchObject({ payload: { by: "agent:conductor" } });
+  });
+
+  it("status reports the loop and spend", async () => {
+    const r = await json<{ loop: { available: boolean }; costUsd: number }>(["status"]);
+    expect(r.data).toMatchObject({ loop: { available: false, running: false }, costUsd: 0 });
   });
 
   it("requires a comment to request changes", async () => {

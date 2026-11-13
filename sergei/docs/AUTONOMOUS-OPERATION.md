@@ -37,7 +37,7 @@ flowchart LR
 
 ## 2. What "fully autonomous" means
 
-Each task runs in `autonomous` mode by default (v2 §6): no scope or design gates, and the decider answers questions. On top of v2 we add:
+There are no autonomy modes: the lifecycle (`shared/lifecycle.ts`) has no scope or design gates at all, and the decider answers every phase's questions, once per stage. Each task picks a **model level** instead (`shared/models.ts`): `deep` (default: Fable plans, Opus builds), `balanced` (Opus, Sonnet) or `fast` (Sonnet, Haiku), with per-phase overrides. On top of v2 we add:
 
 1. **The orchestrator agent replaces the person at the plan gate and on escalations**, within the limits in section 4.
 2. **The factory merges its own PRs** when the merge policy (section 5) passes. This reverses v2's "the factory never merges", on purpose.
@@ -77,7 +77,8 @@ FACTORY_ACTOR=agent:conductor        # how an agent identifies itself
 | --- | --- | --- |
 | `factory help [--json]` **(built)** | | Commands and usage; `--json` lists them for an agent |
 | `factory comment <task> --comment` **(built)** | `POST /api/tasks/:id/feedback` | Add a comment without moving the task |
-| `factory autonomy <task> <mode>` **(built)** | `PUT /api/tasks/:id/autonomy` | Change the mode. An agent may only tighten it (403 otherwise) |
+| `factory models <task> [--level L] [--phase p=model]... [--clear p]...` **(built)** | `PUT /api/tasks/:id/models` | Show or change the task's model level and per-phase overrides |
+| `factory step <task>`, `factory start`, `factory stop` **(built)** | `POST /api/tasks/:id/step`, `PUT /api/orchestrator` | One step now; start or pause the loop (503, exit 1, until the real effects exist) |
 | `factory runs`, `factory run <run>` **(built)** | `GET /api/runs[/:id]` | Runs and one run's results and log. v2 replaces test runs with agent runs |
 | `factory policy` **(built)** | `GET /api/policy` | The risk policy |
 | `factory status` **(built: health and counts)** | `GET /api/health`, `/api/tasks`; later `/api/orchestrator`, `/api/control` | API up, tasks by status, how many wait. Later: loop, halt, budget and breaker state |
@@ -88,7 +89,7 @@ FACTORY_ACTOR=agent:conductor        # how an agent identifies itself
 | `factory plan show <plan>` | `GET /api/plans/:id` | The issue plan, check results, diff against issues already filed |
 | `factory plan approve <plan> [--comment]` | `POST /api/plans/:id/decision` | File the plan: issues, then tasks with blockers |
 | `factory plan changes <plan> --comment` | same | Re-run the PM with feedback |
-| `factory add --title T [--description D] [--autonomy M]` **(built)**; later `--issue N --after T[:until]` | `POST /api/tasks` | One task. Later from a GitHub issue, with blockers in the same request (v2 lesson 24) |
+| `factory add --title T [--description D] [--ticket #n] [--level L] [--phase p=model]...` **(built)**; later `--after T[:until]` | `POST /api/tasks` | One task per ticket (409, exit 4, on a second). Later with blockers in the same request (v2 lesson 24) |
 | `factory approve <task> [--comment]` **(built)** | `POST /api/tasks/:id/feedback` (v2: `/decision`) | Retry an escalated stage, or approve a gate |
 | `factory changes <task> --comment` **(built)** | same | Request changes |
 | `factory ask <task> --question` | `POST /api/tasks/:id/questions` | Read-only question run |
@@ -105,10 +106,8 @@ Enforced by the API from the actor header. Prompt instructions alone are not eno
 
 | Action | Person | Orchestrator agent |
 | --- | --- | --- |
-| **Change autonomy to a less supervised mode (built)** | yes | **no**, 403 |
 | Start a PM run, approve or re-run a plan | yes | yes |
 | Add tasks and blockers | yes | yes |
-| Approve at a scope or design gate | yes | yes (only reached in supervised or signoff tasks) |
 | Retry an escalated task (`approve`) | yes | **once per escalation reason**. A second escalation of the same stage goes to a person |
 | Request changes on an escalated task | yes | yes, at most 2 per task |
 | Split or re-scope: close a task and add smaller ones | yes | yes. The original issue gets a comment linking the new ones |
@@ -122,7 +121,7 @@ Enforced by the API from the actor header. Prompt instructions alone are not eno
 
 ## 5. Merge policy (new stage: `merging`)
 
-After `pull_request`, an autonomous task goes to `merging` instead of `awaiting_pr_review`. It merges only when **all** of these hold for the PR head commit:
+**(Built: `merging` in `server/orchestrator.ts`, with checks 1, 4, 5 (green checks; restack comes with stacking) and 7. A high-risk PR escalates.)** After `pr`, a task goes to `merging`. It merges only when **all** of these hold for the PR head commit:
 
 1. The gate passed on this exact commit (lint, types and tests against the merge base).
 2. The read-only review approved this round, with no blocking items. Light rounds do not skip review when the next step is a merge.

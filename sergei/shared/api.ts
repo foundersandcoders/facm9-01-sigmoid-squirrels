@@ -1,19 +1,29 @@
 /** Request/response contracts for the factory API. Validated on the server, typed on the client. */
 import { z } from "zod";
-import { AUTONOMY_MODES, TASK_STATUSES } from "./lifecycle";
+import { TASK_STATUSES, type TaskStatus } from "./lifecycle";
+import { ModelLevelSchema, PhaseModels, type ModelLevel, type Phase } from "./models";
 
 export const TaskStatusSchema = z.enum(TASK_STATUSES);
-
-export const AutonomySchema = z.enum(AUTONOMY_MODES);
 
 export const CreateTaskInput = z.object({
   title: z.string().trim().min(1, "Title is required").max(200),
   description: z.string().trim().max(5000).default(""),
-  autonomy: AutonomySchema.default("supervised"),
+  /** The issue this task builds, e.g. "#12". One task per ticket. */
+  ticketKey: z.string().trim().min(1).max(100).optional(),
+  modelLevel: ModelLevelSchema.optional(),
+  phaseModels: PhaseModels.default({}),
 });
-
-export const SetAutonomyInput = z.object({ autonomy: AutonomySchema });
 export type CreateTaskInput = z.input<typeof CreateTaskInput>;
+
+/** Change a task's model level and/or per-phase overrides. A phase set to null drops its override. */
+export const SetModelsInput = z
+  .object({
+    modelLevel: ModelLevelSchema.optional(),
+    phaseModels: PhaseModels.optional(),
+    clear: z.array(z.string()).default([]),
+  })
+  .refine((m) => m.modelLevel || m.phaseModels || m.clear.length > 0, "Give a model level, phase models or phases to clear");
+export type SetModelsInput = z.input<typeof SetModelsInput>;
 
 export const FeedbackInput = z
   .object({
@@ -38,15 +48,66 @@ export type ArtifactInput = z.input<typeof ArtifactInput>;
 export interface TaskSummary {
   id: string;
   title: string;
-  status: z.infer<typeof TaskStatusSchema>;
-  autonomy: z.infer<typeof AutonomySchema>;
+  ticketKey: string | null;
+  status: TaskStatus;
+  modelLevel: ModelLevel;
+  attempts: number;
+  costUsd: number;
   screenshotCount: number;
   updatedAt: string;
 }
 
+/** Working state the orchestrator keeps per task (BUILD-SPEC v2 §12). */
+export interface TaskContext {
+  lockedFiles?: string[];
+  noTestsReason?: string;
+  feedback?: string[];
+  questions?: string[];
+  decisions?: Array<{ stage: string; question: string; answer: string }>;
+  deciderUsed?: string[];
+  needsBrowser?: boolean;
+  browserPath?: string;
+  browserPlan?: Array<{ criterion: string; path: string; steps: string }>;
+  untested?: Array<{ criterion: string; reason: string }>;
+  followUps?: string[];
+  risk?: { level: "low" | "high"; reasons: string[] };
+  codeExists?: boolean;
+  prTitle?: string;
+  prBody?: string;
+  prOpenedAt?: string;
+  escalation?: string;
+  escalatedFrom?: TaskStatus;
+  envWait?: string;
+}
+
 export interface Task extends TaskSummary {
   description: string;
+  phaseModels: Partial<Record<Phase, string>>;
+  branch: string | null;
+  worktree: string | null;
+  prNumber: number | null;
+  context: TaskContext;
   createdAt: string;
+}
+
+export type AgentRunStatus = "running" | "passed" | "failed" | "error";
+
+/** One agent run or factory check (gate, red check, publish, merge) for a task. */
+export interface AgentRun {
+  id: string;
+  taskId: string;
+  stage: TaskStatus;
+  /** agent, decider, retro, question, gate, red-check, worktree, publish, merge */
+  kind: string;
+  status: AgentRunStatus;
+  model: string | null;
+  costUsd: number;
+  turns: number;
+  summary: string | null;
+  output: unknown;
+  logPath: string | null;
+  startedAt: string;
+  endedAt: string | null;
 }
 
 export interface Artifact {
@@ -78,6 +139,7 @@ export interface TaskEvent {
 
 export interface TaskDetail {
   task: Task;
+  agentRuns: AgentRun[];
   artifacts: Artifact[];
   feedback: Feedback[];
   events: TaskEvent[];

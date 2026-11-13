@@ -74,7 +74,7 @@ describe("TestRunner", () => {
   });
 
   it("attaches the run's screenshots to its task", async () => {
-    const task = await db.createTask({ title: "UI change", description: "" }, "browser_verifying");
+    const task = await db.createTask({ title: "UI change", description: "" }, "browser_check");
     const { done } = await runner().start(task.id);
     const finished = await done;
     const detail = (await db.getTaskDetail(task.id)) as TaskDetail;

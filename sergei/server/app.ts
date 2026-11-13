@@ -1,14 +1,16 @@
 /** HTTP API for the dashboard (and, later, the orchestrator). Pure: no filesystem or ports, so it's testable in-process. */
 import { Hono } from "hono";
-import { ArtifactInput, CreateTaskInput, FeedbackInput, SetAutonomyInput, StartRunInput, type RunDetail } from "../shared/api";
-import { ACTOR_HEADER, ActorSchema, isAgent, loosensAutonomy, type Actor } from "../shared/actor";
+import { ArtifactInput, CreateTaskInput, FeedbackInput, SetModelsInput, StartRunInput, type RunDetail } from "../shared/api";
+import { ACTOR_HEADER, ActorSchema, type Actor } from "../shared/actor";
 import type { RiskPolicy } from "../shared/risk";
-import { nextStatusFor, statusLabel } from "../shared/lifecycle";
-import type { FactoryDb } from "./db";
+import { afterDecision, statusLabel } from "../shared/lifecycle";
+import { DuplicateTicketError, type FactoryDb } from "./db";
+import type { Orchestrator } from "./orchestrator";
 import { RunBusyError, type TestRunner } from "./runner";
 
-export function createApp(db: FactoryDb, opts: { runner?: TestRunner; policy?: RiskPolicy } = {}) {
-  const { runner, policy } = opts;
+/** `orchestrator` is optional: without it the API still serves tasks, and the loop routes answer 503. */
+export function createApp(db: FactoryDb, opts: { runner?: TestRunner; policy?: RiskPolicy; orchestrator?: Orchestrator } = {}) {
+  const { runner, policy, orchestrator } = opts;
   const app = new Hono<{ Variables: { actor: Actor } }>();
 
   app.onError((err, c) => {
@@ -31,7 +33,12 @@ export function createApp(db: FactoryDb, opts: { runner?: TestRunner; policy?: R
   app.post("/api/tasks", async (c) => {
     const parsed = CreateTaskInput.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid input" }, 400);
-    return c.json(await db.createTask(parsed.data, "backlog", c.get("actor")), 201);
+    try {
+      return c.json(await db.createTask(parsed.data, "backlog", c.get("actor")), 201);
+    } catch (err) {
+      if (err instanceof DuplicateTicketError) return c.json({ error: err.message, taskId: err.taskId }, 409);
+      throw err;
+    }
   });
 
   app.get("/api/tasks/:id", async (c) => {
@@ -39,17 +46,34 @@ export function createApp(db: FactoryDb, opts: { runner?: TestRunner; policy?: R
     return detail ? c.json(detail) : c.json({ error: "Task not found" }, 404);
   });
 
-  app.put("/api/tasks/:id/autonomy", async (c) => {
-    const parsed = SetAutonomyInput.safeParse(await c.req.json().catch(() => null));
+  /** Which models run this task: its level and per-phase overrides (shared/models.ts). */
+  app.put("/api/tasks/:id/models", async (c) => {
+    const parsed = SetModelsInput.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid input" }, 400);
-    const current = await db.getTask(c.req.param("id"));
-    if (!current) return c.json({ error: "Task not found" }, 404);
-    const actor = c.get("actor");
-    // Only a person may give the factory more room to act alone (AUTONOMOUS-OPERATION §4).
-    if (isAgent(actor) && loosensAutonomy(current.autonomy, parsed.data.autonomy)) {
-      return c.json({ error: `${actor} may not change autonomy from ${current.autonomy} to ${parsed.data.autonomy}; only a person can` }, 403);
-    }
-    return c.json(await db.setAutonomy(current.id, parsed.data.autonomy, actor));
+    const task = await db.setModels(c.req.param("id"), parsed.data, c.get("actor"));
+    return task ? c.json(task) : c.json({ error: "Task not found" }, 404);
+  });
+
+  /* ---------------------------- Orchestrator loop ---------------------------- */
+
+  app.get("/api/orchestrator", (c) => c.json({ available: Boolean(orchestrator), running: orchestrator?.running ?? false }));
+
+  app.put("/api/orchestrator", async (c) => {
+    if (!orchestrator) return c.json({ error: "The orchestrator is not configured on this server" }, 503);
+    const body = (await c.req.json().catch(() => null)) as { running?: unknown } | null;
+    if (typeof body?.running !== "boolean") return c.json({ error: "running must be true or false" }, 400);
+    if (body.running) orchestrator.start();
+    else orchestrator.stop();
+    return c.json({ available: true, running: orchestrator.running });
+  });
+
+  /** Run one step of this task now, beside the loop. Returns at once; the step runs in the background. */
+  app.post("/api/tasks/:id/step", async (c) => {
+    if (!orchestrator) return c.json({ error: "The orchestrator is not configured on this server" }, 503);
+    const task = await db.getTask(c.req.param("id"));
+    if (!task) return c.json({ error: "Task not found" }, 404);
+    void orchestrator.step(task.id);
+    return c.json({ ok: true, status: task.status }, 202);
   });
 
   /** What always needs a human, so the dashboard can explain the autonomy modes. */
@@ -75,15 +99,22 @@ export function createApp(db: FactoryDb, opts: { runner?: TestRunner; policy?: R
     if (artifactId && !(await db.artifactBelongsTo(artifactId, task.id))) {
       return c.json({ error: "Screenshot does not belong to this task" }, 400);
     }
-    const next = nextStatusFor(task.status, decision);
+    const next = afterDecision(task.status, decision, task.context.escalatedFrom ?? null);
     if (!next) {
-      return c.json({ error: `Can't ${decision.replace("_", " ")} a task that is ${statusLabel(task.status)}` }, 409);
+      return c.json({ error: `Can't ${decision.replace("_", " ")} a task that is ${statusLabel(task.status)}; only escalated tasks take decisions` }, 409);
     }
     const feedback = await db.recordFeedback(task, { decision, comment, artifactId }, next, c.get("actor"));
     return c.json({ feedback, task: await db.getTask(task.id) }, 201);
   });
 
   /* ---------------------------- Browser test runs ---------------------------- */
+
+  app.get("/api/agent-runs", async (c) => c.json(await db.listAgentRuns()));
+
+  app.get("/api/agent-runs/:id", async (c) => {
+    const run = await db.getAgentRun(c.req.param("id"));
+    return run ? c.json(run) : c.json({ error: "Run not found" }, 404);
+  });
 
   app.get("/api/runs", async (c) => c.json(await db.listRuns()));
 

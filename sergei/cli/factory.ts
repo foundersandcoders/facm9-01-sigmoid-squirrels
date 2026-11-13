@@ -10,7 +10,8 @@
 import { parseArgs } from "node:util";
 import { ACTOR_HEADER, ActorSchema } from "../shared/actor";
 import type { Learning, RunDetail, Task, TaskDetail, TaskSummary, TestRun } from "../shared/api";
-import { AUTONOMY_MODES, AWAITING_HUMAN, TASK_STATUSES, type TaskStatus } from "../shared/lifecycle";
+import { AWAITING_HUMAN, TASK_STATUSES, type TaskStatus } from "../shared/lifecycle";
+import { MODEL_LEVELS, modelPlan, PHASES, type Phase } from "../shared/models";
 
 export interface CliIo {
   fetch: (url: string, init?: RequestInit) => Promise<Response>;
@@ -50,7 +51,10 @@ type Flags = {
   actor?: string;
   title?: string;
   description?: string;
-  autonomy?: string;
+  level?: string;
+  ticket?: string;
+  phase?: string[];
+  clear?: string[];
   comment?: string;
   status?: string;
 };
@@ -83,7 +87,23 @@ function table(rows: string[][]): string {
   return rows.map((r) => r.map((cell, i) => (i === r.length - 1 ? cell : cell.padEnd(widths[i]!))).join("  ")).join("\n");
 }
 
-const taskLine = (t: Task | TaskSummary) => `${t.id}  ${t.status}  ${t.autonomy}  ${t.title}`;
+const taskLine = (t: Task | TaskSummary) => `${t.id}  ${t.status}  ${t.modelLevel}  ${t.ticketKey ? `${t.ticketKey} ` : ""}${t.title}`;
+
+/** `--phase implementing=claude-opus-5-5` (repeatable) as a phase -> model map. */
+function phaseModels(pairs: string[] = []): Partial<Record<Phase, string>> {
+  const out: Partial<Record<Phase, string>> = {};
+  for (const pair of pairs) {
+    const [phase, model] = pair.split("=");
+    if (!phase || !model) throw usageError(`--phase takes <phase>=<model>, e.g. implementing=claude-opus-5-5 (got "${pair}")`);
+    out[oneOf(phase, PHASES, "phase")] = model;
+  }
+  return out;
+}
+
+function modelsText(t: Task): string {
+  const plan = modelPlan(t.modelLevel, t.phaseModels);
+  return [`level ${t.modelLevel}`, ...PHASES.map((p) => `  ${p.padEnd(14)} ${plan[p]}${t.phaseModels[p] ? "  (override)" : ""}`)].join("\n");
+}
 
 function decision(name: "approve" | "request_changes" | "comment", commentRequired: boolean): Command["run"] {
   return async ({ api, args, flags }) => {
@@ -104,9 +124,12 @@ export const COMMANDS: Record<string, Command> = {
       const byStatus: Partial<Record<TaskStatus, number>> = {};
       for (const t of tasks) byStatus[t.status] = (byStatus[t.status] ?? 0) + 1;
       const waiting = tasks.filter((t) => AWAITING_HUMAN.has(t.status)).length;
-      const data = { ok: true, tasks: tasks.length, waiting, byStatus };
+      const loop = await api<{ available: boolean; running: boolean }>("GET", "/api/orchestrator");
+      const costUsd = tasks.reduce((n, t) => n + t.costUsd, 0);
+      const data = { ok: true, loop, tasks: tasks.length, waiting, costUsd, byStatus };
       const counts = Object.entries(byStatus).map(([s, n]) => `${s}: ${n}`).join(", ");
-      return { data, text: `factory API up. ${tasks.length} task(s), ${waiting} waiting for a decision.${counts ? `\n${counts}` : ""}` };
+      const loopText = loop.available ? (loop.running ? "loop running" : "loop stopped") : "no orchestrator";
+      return { data, text: `factory API up, ${loopText}. ${tasks.length} task(s), ${waiting} escalated, $${costUsd.toFixed(2)} spent.${counts ? `\n${counts}` : ""}` };
     },
   },
   list: {
@@ -119,7 +142,10 @@ export const COMMANDS: Record<string, Command> = {
       if (status) tasks = tasks.filter((t) => t.status === status);
       if (flags.waiting) tasks = tasks.filter((t) => AWAITING_HUMAN.has(t.status));
       const text = tasks.length
-        ? table([["ID", "STATUS", "AUTONOMY", "UPDATED", "TITLE"], ...tasks.map((t) => [t.id, t.status, t.autonomy, t.updatedAt, t.title])])
+        ? table([
+            ["ID", "STATUS", "LEVEL", "TRIES", "COST", "TICKET", "TITLE"],
+            ...tasks.map((t) => [t.id, t.status, t.modelLevel, String(t.attempts), `$${t.costUsd.toFixed(2)}`, t.ticketKey ?? "-", t.title]),
+          ])
         : "No tasks.";
       return { data: tasks, text };
     },
@@ -133,6 +159,15 @@ export const COMMANDS: Record<string, Command> = {
       const lines = [
         taskLine(d.task),
         ...(d.task.description ? ["", d.task.description] : []),
+        ...(d.task.context.escalation ? ["", `Escalated from ${d.task.context.escalatedFrom ?? "?"}: ${d.task.context.escalation}`] : []),
+        ...(d.task.context.questions?.length ? ["", "Open questions:", ...d.task.context.questions.map((q) => `  - ${q}`)] : []),
+        ...(d.task.context.decisions?.length ? ["", "Decisions:", ...d.task.context.decisions.map((x) => `  - ${x.stage}: ${x.question} -> ${x.answer}`)] : []),
+        "",
+        `Attempts ${d.task.attempts}, cost $${d.task.costUsd.toFixed(2)}${d.task.branch ? `, branch ${d.task.branch}` : ""}${d.task.prNumber ? `, PR #${d.task.prNumber}` : ""}`,
+        modelsText(d.task),
+        ...(d.agentRuns.length
+          ? ["", "Runs:", ...d.agentRuns.map((r) => `  ${r.startedAt}  ${r.stage}/${r.kind}  ${r.status}  ${r.model ?? "-"}  $${r.costUsd.toFixed(2)}  ${r.summary ?? ""}`)]
+          : []),
         "",
         "History:",
         ...d.events.map((e) => `  ${e.ts}  ${e.type}  ${JSON.stringify(e.payload)}`),
@@ -143,29 +178,64 @@ export const COMMANDS: Record<string, Command> = {
     },
   },
   add: {
-    usage: "add --title <title> [--description <text>] [--autonomy supervised|signoff|autonomous]",
-    summary: "Create a task in backlog",
+    usage: "add --title <title> [--description <text>] [--ticket <#n>] [--level fast|balanced|deep] [--phase <phase>=<model>]...",
+    summary: "Create a task in backlog (one per ticket)",
     args: 0,
     run: async ({ api, flags }) => {
       const body = {
         title: need(flags.title, "title"),
         ...(flags.description ? { description: flags.description } : {}),
-        ...(flags.autonomy ? { autonomy: oneOf(flags.autonomy, AUTONOMY_MODES, "autonomy mode") } : {}),
+        ...(flags.ticket ? { ticketKey: flags.ticket } : {}),
+        ...(flags.level ? { modelLevel: oneOf(flags.level, MODEL_LEVELS, "model level") } : {}),
+        phaseModels: phaseModels(flags.phase),
       };
       const task = await api<Task>("POST", "/api/tasks", body);
       return { data: task, text: `created ${taskLine(task)}` };
     },
   },
-  approve: { usage: "approve <task> [--comment <text>]", summary: "Approve at a gate, or retry an escalated task", args: 1, run: decision("approve", false) },
-  changes: { usage: "changes <task> --comment <text>", summary: "Request changes (comment required)", args: 1, run: decision("request_changes", true) },
+  approve: { usage: "approve <task> [--comment <text>]", summary: "Retry the stage an escalated task stopped in", args: 1, run: decision("approve", false) },
+  changes: { usage: "changes <task> --comment <text>", summary: "Send an escalated task back with changes (comment required)", args: 1, run: decision("request_changes", true) },
   comment: { usage: "comment <task> --comment <text>", summary: "Add a comment without moving the task", args: 1, run: decision("comment", true) },
-  autonomy: {
-    usage: "autonomy <task> <supervised|signoff|autonomous>",
-    summary: "Change a task's autonomy mode (agents may only tighten it)",
-    args: 2,
+  models: {
+    usage: "models <task> [--level fast|balanced|deep] [--phase <phase>=<model>]... [--clear <phase>]...",
+    summary: "Show or change which models run a task",
+    args: 1,
+    run: async ({ api, args, flags }) => {
+      const id = enc(args[0]!);
+      const change = {
+        ...(flags.level ? { modelLevel: oneOf(flags.level, MODEL_LEVELS, "model level") } : {}),
+        ...(flags.phase?.length ? { phaseModels: phaseModels(flags.phase) } : {}),
+        ...(flags.clear?.length ? { clear: flags.clear.map((p) => oneOf(p, PHASES, "phase")) } : {}),
+      };
+      const task = Object.keys(change).length ? await api<Task>("PUT", `/api/tasks/${id}/models`, change) : (await api<TaskDetail>("GET", `/api/tasks/${id}`)).task;
+      return { data: { modelLevel: task.modelLevel, phaseModels: task.phaseModels, plan: modelPlan(task.modelLevel, task.phaseModels) }, text: modelsText(task) };
+    },
+  },
+  step: {
+    usage: "step <task>",
+    summary: "Run one step of a task now, beside the loop",
+    args: 1,
     run: async ({ api, args }) => {
-      const task = await api<Task>("PUT", `/api/tasks/${enc(args[0]!)}/autonomy`, { autonomy: oneOf(args[1]!, AUTONOMY_MODES, "autonomy mode") });
-      return { data: task, text: taskLine(task) };
+      const res = await api<{ status: string }>("POST", `/api/tasks/${enc(args[0]!)}/step`);
+      return { data: res, text: `stepping ${args[0]} (was ${res.status})` };
+    },
+  },
+  start: {
+    usage: "start",
+    summary: "Start the orchestrator loop",
+    args: 0,
+    run: async ({ api }) => {
+      const res = await api<{ running: boolean }>("PUT", "/api/orchestrator", { running: true });
+      return { data: res, text: res.running ? "loop running" : "loop stopped" };
+    },
+  },
+  stop: {
+    usage: "stop",
+    summary: "Pause the orchestrator loop (a step in progress finishes)",
+    args: 0,
+    run: async ({ api }) => {
+      const res = await api<{ running: boolean }>("PUT", "/api/orchestrator", { running: false });
+      return { data: res, text: res.running ? "loop running" : "loop stopped" };
     },
   },
   runs: {
@@ -245,7 +315,10 @@ function parse(argv: string[]): { positionals: string[]; flags: Flags } {
         actor: { type: "string" },
         title: { type: "string" },
         description: { type: "string" },
-        autonomy: { type: "string" },
+        level: { type: "string" },
+        ticket: { type: "string" },
+        phase: { type: "string", multiple: true },
+        clear: { type: "string", multiple: true },
         comment: { type: "string" },
         status: { type: "string" },
       },

@@ -1,7 +1,7 @@
 /**
- * Deterministic risk check for autonomous tasks (SPEC §15.2). No LLM: a change is high risk if it
- * touches a path that always needs a human, deletes tests, or is too big. High risk turns a
- * fully autonomous task into a sign-off task.
+ * Deterministic risk check (BUILD-SPEC v2 §8). No LLM: a change is high risk if it touches a path that
+ * always needs a human, deletes tests, or is too big. A high-risk change is never merged by the factory:
+ * the task escalates so a person merges it (AUTONOMOUS-OPERATION §5).
  */
 import { z } from "zod";
 
@@ -51,10 +51,16 @@ export function matchesGlob(path: string, glob: string): boolean {
   return globToRegExp(glob).test(path.replace(/^\.\//, ""));
 }
 
-export function classifyRisk(changes: FileChange[], policy: RiskPolicy): RiskResult {
+/**
+ * `lockedFiles`: tests the factory's own test phase wrote and locked. Adding or changing them does not
+ * count as touching protected test paths (v2 lesson 42); deleting one still counts.
+ */
+export function classifyRisk(changes: FileChange[], policy: RiskPolicy, opts: { lockedFiles?: readonly string[] } = {}): RiskResult {
   const reasons: string[] = [];
+  const locked = new Set(opts.lockedFiles ?? []);
+  const judged = changes.filter((c) => c.status === "deleted" || !locked.has(c.path));
   for (const rule of policy.alwaysHuman) {
-    const hits = changes.filter((c) => matchesGlob(c.path, rule.pattern)).map((c) => c.path);
+    const hits = judged.filter((c) => matchesGlob(c.path, rule.pattern)).map((c) => c.path);
     if (hits.length > 0) reasons.push(`${rule.reason}: ${hits.join(", ")}`);
   }
   const deletedTests = changes.filter((c) => c.status === "deleted" && TEST_FILE.test(c.path)).map((c) => c.path);

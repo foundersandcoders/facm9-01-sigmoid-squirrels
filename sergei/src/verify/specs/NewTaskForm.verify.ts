@@ -4,7 +4,7 @@ import { NewTaskForm, type NewTaskFormProps } from "../../dashboard/components/N
 import { registerUnit } from "../core/registry";
 
 /** Records what the form submitted, so invariants can check it. */
-const created: Array<{ title: string; description?: string; autonomy?: string }> = [];
+const created: Array<{ title: string; description?: string; ticketKey?: string; modelLevel?: string }> = [];
 const record: NewTaskFormProps["onCreate"] = (input) => {
   created.push(input);
 };
@@ -32,12 +32,13 @@ registerUnit<NewTaskFormProps>({
       },
     },
     {
-      id: "autonomous-submit",
-      description: "Choose fully autonomous; it is sent with the task and the picker resets.",
+      id: "fast-with-ticket",
+      description: "Choose Fast and give a ticket; both are sent with the task, then the form resets.",
       props: { onCreate: record },
       act: async (ctx) => {
         await ctx.type("#task-title", "Tidy spacing");
-        await ctx.click('input[value="autonomous"]');
+        await ctx.type("#task-ticket", "  #12  ");
+        await ctx.select("#task-model-level", "fast");
         await ctx.click("button[type=submit]");
       },
     },
@@ -48,6 +49,17 @@ registerUnit<NewTaskFormProps>({
       props: { onCreate: record },
       act: async (ctx) => {
         await ctx.type("#task-title", "   ");
+        await ctx.click("button[type=submit]");
+      },
+    },
+    {
+      id: "whitespace-ticket",
+      probe: true,
+      description: "Probe: a whitespace-only ticket is left out rather than sent as an empty key.",
+      props: { onCreate: record },
+      act: async (ctx) => {
+        await ctx.type("#task-title", "Fix typo");
+        await ctx.type("#task-ticket", "   ");
         await ctx.click("button[type=submit]");
       },
     },
@@ -78,16 +90,21 @@ registerUnit<NewTaskFormProps>({
       },
     },
     {
-      id: "autonomy-sent-and-reset",
-      description: "The chosen autonomy is submitted, then the picker resets to supervised",
-      onlyFixtures: ["autonomous-submit"],
-      check: ({ contract }) => (created[0]?.autonomy === "autonomous" && contract.autonomy === "supervised") || `created=${JSON.stringify(created)} now=${contract.autonomy}`,
+      id: "level-and-ticket-sent-and-reset",
+      description: "The chosen level and the trimmed ticket are submitted, then the form resets to deep with no ticket",
+      onlyFixtures: ["fast-with-ticket"],
+      check: ({ root, contract }) => {
+        const ticket = root.querySelector<HTMLInputElement>("#task-ticket")?.value;
+        const level = root.querySelector<HTMLSelectElement>("#task-model-level")?.value;
+        return (created.length === 1 && created[0]?.modelLevel === "fast" && created[0]?.ticketKey === "#12" && contract["model-level"] === "deep" && level === "deep" && ticket === "") ||
+          `created=${JSON.stringify(created)} now=${contract["model-level"]}/${level} ticket="${ticket}"`;
+      },
     },
     {
-      id: "default-supervised",
-      description: "Tasks default to supervised",
-      onlyFixtures: ["submit"],
-      check: () => created[0]?.autonomy === "supervised" || `autonomy=${created[0]?.autonomy}`,
+      id: "default-deep-no-ticket",
+      description: "Tasks default to the deep level and send no ticket key when none is given",
+      onlyFixtures: ["submit", "whitespace-ticket"],
+      check: () => (created.length === 1 && created[0]?.modelLevel === "deep" && !("ticketKey" in (created[0] ?? {}))) || `created=${JSON.stringify(created)}`,
     },
     {
       id: "whitespace-not-submitted",

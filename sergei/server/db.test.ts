@@ -10,7 +10,7 @@ afterEach(() => db.close());
 
 describe("concurrency", () => {
   it("runs overlapping transactions one at a time instead of interleaving them", async () => {
-    const tasks = await Promise.all(Array.from({ length: 25 }, (_, i) => db.createTask({ title: `t${i}`, description: "" }, "awaiting_merge_approval")));
+    const tasks = await Promise.all(Array.from({ length: 25 }, (_, i) => db.createTask({ title: `t${i}`, description: "" }, "escalated")));
     // Interleave writes and reads on the same tasks.
     await Promise.all(
       tasks.flatMap((t, i) => [
@@ -22,7 +22,8 @@ describe("concurrency", () => {
     const list = await db.listTasks();
     expect(list).toHaveLength(25);
     expect(list.every((t) => t.status === "implementing" && t.screenshotCount === 1)).toBe(true);
-    expect(await db.listLearnings()).toHaveLength(25);
+    const contexts = await Promise.all(tasks.map(async (t) => (await db.getTask(t.id))!.context.feedback));
+    expect(contexts.every((f, i) => f?.[0] === `A person asked for changes: fix ${i}`)).toBe(true);
   });
 
   it("rolls back a failed transaction without blocking later ones", async () => {
@@ -44,7 +45,7 @@ describe("test runs", () => {
 });
 
 describe("migrations", () => {
-  it("adds the autonomy column to a database created before it existed", async () => {
+  it("brings a v1 database up to the v2 schema, maps old stages, and is a no-op the second time", async () => {
     const { DuckDBInstance } = await import("@duckdb/node-api");
     const { mkdtempSync, rmSync } = await import("node:fs");
     const { join } = await import("node:path");
@@ -52,22 +53,22 @@ describe("migrations", () => {
     const dir = mkdtempSync(join(tmpdir(), "factory-mig-"));
     const file = join(dir, "old.duckdb");
     try {
-      // The original M0.5 tasks table, with one existing row.
+      // The original M0.5 tasks table, with rows in v1 stages that had human gates.
       const inst = await DuckDBInstance.create(file);
       const conn = await inst.connect();
       await conn.run(`CREATE TABLE tasks (id VARCHAR PRIMARY KEY, title VARCHAR NOT NULL, description VARCHAR NOT NULL DEFAULT '', status VARCHAR NOT NULL,
         acceptance_criteria JSON, file_plan JSON, locked_files JSON, created_at TIMESTAMP NOT NULL DEFAULT now(), updated_at TIMESTAMP NOT NULL DEFAULT now())`);
-      await conn.run("INSERT INTO tasks (id, title, status) VALUES ('old-1', 'Legacy task', 'backlog')");
+      await conn.run("INSERT INTO tasks (id, title, status) VALUES ('old-1', 'Legacy task', 'backlog'), ('old-2', 'Gated', 'awaiting_merge_approval')");
       conn.closeSync();
       inst.closeSync();
 
       const migrated = await FactoryDb.open(file);
-      expect((await migrated.getTask("old-1"))?.autonomy).toBe("supervised");
-      expect((await migrated.setAutonomy("old-1", "autonomous"))?.autonomy).toBe("autonomous");
+      expect(await migrated.getTask("old-1")).toMatchObject({ modelLevel: "deep", attempts: 0, costUsd: 0, context: {}, phaseModels: {} });
+      expect((await migrated.getTask("old-2"))?.status).toBe("pr");
+      expect((await migrated.setModels("old-1", { modelLevel: "fast" }))?.modelLevel).toBe("fast");
       migrated.close();
-      // Opening again must be a no-op.
       const again = await FactoryDb.open(file);
-      expect((await again.getTask("old-1"))?.autonomy).toBe("autonomous");
+      expect((await again.getTask("old-1"))?.modelLevel).toBe("fast");
       again.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });

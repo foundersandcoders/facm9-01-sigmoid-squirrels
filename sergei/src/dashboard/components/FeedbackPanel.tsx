@@ -1,10 +1,12 @@
 import { useState } from "react";
-import type { Artifact, FeedbackInput } from "../../../shared/api";
-import { AWAITING_HUMAN, type Decision, type TaskStatus } from "../../../shared/lifecycle";
+import type { Artifact, FeedbackInput, TaskContext } from "../../../shared/api";
+import { AWAITING_HUMAN, statusLabel, type Decision, type TaskStatus } from "../../../shared/lifecycle";
 import { verifyAttrs } from "../../verify/core/contract";
 
 export interface FeedbackPanelProps {
   status: TaskStatus;
+  /** The task's context: why it escalated, and the open questions. */
+  context?: Pick<TaskContext, "escalation" | "questions" | "escalatedFrom">;
   artifacts: Artifact[];
   /** Screenshot the feedback is about (e.g. the one selected in the gallery). */
   selectedArtifactId?: string | null;
@@ -12,7 +14,7 @@ export interface FeedbackPanelProps {
   error?: string | null;
 }
 
-export function FeedbackPanel({ status, artifacts, selectedArtifactId = null, onSubmit, error }: FeedbackPanelProps) {
+export function FeedbackPanel({ status, context = {}, artifacts, selectedArtifactId = null, onSubmit, error }: FeedbackPanelProps) {
   const shots = artifacts.filter((a) => a.kind === "screenshot");
   const [comment, setComment] = useState("");
   const [artifactId, setArtifactId] = useState<string>(selectedArtifactId ?? "");
@@ -25,8 +27,9 @@ export function FeedbackPanel({ status, artifacts, selectedArtifactId = null, on
     setArtifactId(selectedArtifactId ?? "");
   }
 
-  const awaiting = AWAITING_HUMAN.has(status);
+  const escalated = AWAITING_HUMAN.has(status);
   const hasComment = comment.trim().length > 0;
+  const questions = context.questions ?? [];
 
   async function send(decision: Decision) {
     setSubmitting(true);
@@ -43,10 +46,30 @@ export function FeedbackPanel({ status, artifacts, selectedArtifactId = null, on
   return (
     <section
       className="feedback"
-      {...verifyAttrs({ unit: "FeedbackPanel", status, awaiting, "has-comment": hasComment, artifact: artifactId, submitting })}
+      {...verifyAttrs({ unit: "FeedbackPanel", status, escalated, questions: questions.length, "has-comment": hasComment, artifact: artifactId, submitting })}
     >
       <h2>Feedback</h2>
-      {awaiting ? <p className="hint">This task is waiting for your decision.</p> : <p className="hint">You can leave a comment; the agents will see it on their next attempt.</p>}
+      {escalated ? (
+        <div className="decision" role="group" aria-label="Decision">
+          <h3>
+            Escalated{context.escalatedFrom && <> from {statusLabel(context.escalatedFrom)}</>}
+          </h3>
+          {context.escalation ? <p className="decision__reason">{context.escalation}</p> : <p className="decision__reason decision__reason--missing">No reason was recorded.</p>}
+          {questions.length > 0 && (
+            <>
+              <p className="decision__questions-title">Open questions</p>
+              <ul className="decision__questions">
+                {questions.map((q, i) => (
+                  <li key={i}>{q}</li>
+                ))}
+              </ul>
+            </>
+          )}
+          <p className="hint">Retry the stage as it is, or request changes: your comment becomes feedback for the agent.</p>
+        </div>
+      ) : (
+        <p className="hint">You can leave a comment; the agents will see it on their next attempt.</p>
+      )}
       <label htmlFor="feedback-comment">Comment</label>
       <textarea id="feedback-comment" rows={4} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="What should change? Be specific; this becomes a learning." />
       {shots.length > 0 && (
@@ -68,10 +91,10 @@ export function FeedbackPanel({ status, artifacts, selectedArtifactId = null, on
         </p>
       )}
       <div className="feedback__actions">
-        {awaiting && (
+        {escalated && (
           <>
             <button type="button" className="approve" disabled={submitting} onClick={() => send("approve")}>
-              Approve
+              Retry stage
             </button>
             <button type="button" className="request-changes" disabled={submitting || !hasComment} onClick={() => send("request_changes")}>
               Request changes

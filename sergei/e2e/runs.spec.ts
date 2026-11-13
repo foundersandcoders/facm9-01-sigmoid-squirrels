@@ -34,10 +34,12 @@ test("a task shows where it is in the pipeline and can run tests that land in it
   await expect(overview).toHaveAttribute("data-verify-total", (await table.getAttribute("data-verify-count"))!);
   await expect(overview).toHaveAttribute("data-verify-awaiting", (await table.getAttribute("data-verify-awaiting"))!);
 
-  await page.locator("tbody tr", { hasText: "Demo: verify the task board" }).getByRole("link").click();
+  await page.locator("tbody tr", { hasText: "Tidy dashboard spacing" }).getByRole("link").click();
   const progress = page.locator('[data-verify-unit="PipelineProgress"]');
-  await expect(progress).toHaveAttribute("data-verify-actor", /.+/);
-  await expect(page.locator(".pipeline__now")).toContainText("Stage");
+  await expect(progress).toHaveAttribute("data-verify-actor", "agent");
+  await expect(progress).toHaveAttribute("data-verify-status", "implementing");
+  await expect(page.locator(".pipeline__now")).toContainText("Stage 5 of 10: Implement");
+  await expect(page.locator('.pipeline__steps li[aria-current="step"]')).toHaveAttribute("data-status", "implementing");
   await page.screenshot(shot("task-progress"));
 
   const before = Number(await page.locator('[data-verify-unit="ScreenshotGallery"]').getAttribute("data-verify-count"));

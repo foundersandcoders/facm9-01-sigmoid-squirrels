@@ -41,6 +41,8 @@ export interface ActContext {
   root: HTMLElement;
   click: (selector: string) => Promise<void>;
   type: (selector: string, text: string) => Promise<void>;
+  /** Choose an option of a <select> by value. */
+  select: (selector: string, value: string) => Promise<void>;
   wait: (ms: number) => Promise<void>;
 }
 

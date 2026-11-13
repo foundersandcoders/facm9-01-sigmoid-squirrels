@@ -91,7 +91,7 @@ This is a new phase that runs before the factory's lifecycle. It works like scop
       "body": "string: context and approach hints",
       "acceptanceCriteria": ["string"],
       "dependsOn": [{ "key": "string", "until": "merged | pr | stack" }],
-      "autonomy": "supervised | signoff | autonomous",
+      "modelLevel": "fast | balanced | deep",
       "labels": ["string"],
       "size": "S | M | L"
     }
@@ -103,7 +103,7 @@ This is a new phase that runs before the factory's lifecycle. It works like scop
 **Filing (orchestrator, not agent):**
 
 1. Create the issues in dependency order with `gh issue create`. Add a hidden marker `<!-- factory-spec: <spec path>#<key> -->` so a re-run updates issues instead of duplicating them.
-2. Write `Blocked by #N` lines and labels (`factory`, `autonomy:<mode>`, `size:<S|M|L>`).
+2. Write `Blocked by #N` lines and labels (`factory`, `level:<fast|balanced|deep>`, `size:<S|M|L>`).
 3. Create one factory task per issue with `ticketKey = #N`, **passing `blockedBy` in the create request** (lesson 24) so the order holds from the first tick.
 
 **Re-running on a changed spec.** The PM sees its earlier issues through the marker. It returns the full plan. Code diffs it against the issues already filed: new keys are created, changed keys are edited only while their task is still in `backlog`, and removed keys are listed for a person to close. The factory never closes an issue itself.

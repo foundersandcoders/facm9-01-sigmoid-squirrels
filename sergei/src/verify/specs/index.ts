@@ -7,4 +7,7 @@ import "./PipelineProgress.verify";
 import "./PipelineOverview.verify";
 import "./RunTable.verify";
 import "./RunResults.verify";
-import "./AutonomyPicker.verify";
+import "./ModelPicker.verify";
+import "./AgentRunList.verify";
+import "./OrchestratorSwitch.verify";
+import "./TaskNotes.verify";

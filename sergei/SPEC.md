@@ -395,6 +395,8 @@ factory/
 
 ## 15. Autonomy & staging deploys
 
+> **Superseded (2026-11-13):** the factory now has no autonomy modes or human gates. See `docs/AUTONOMOUS-OPERATION.md` and `shared/lifecycle.ts`.
+
 The end goal is a factory that **builds, reviews, verifies, tests and ships to staging on its own**, with humans reviewing *after* the fact rather than blocking the pipeline. The two human checkpoints (§4) become **policy-controlled gates**: a gate is auto-approved when policy and evidence allow it, and falls back to a human otherwise. Autonomy is earned from measured outcomes, not switched on wholesale.
 
 ### 15.1 Autonomy is chosen per task

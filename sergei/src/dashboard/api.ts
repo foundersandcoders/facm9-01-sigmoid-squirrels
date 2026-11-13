@@ -1,7 +1,11 @@
-import type { CreateTaskInput, Feedback, FeedbackInput, RunDetail, StartRunInput, Task, TaskDetail, TaskSummary, TestRun } from "../../shared/api";
-
-import type { Autonomy } from "../../shared/lifecycle";
+import type { CreateTaskInput, Feedback, FeedbackInput, RunDetail, SetModelsInput, StartRunInput, Task, TaskDetail, TaskSummary, TestRun } from "../../shared/api";
 import type { RiskPolicy } from "../../shared/risk";
+
+/** The orchestrator loop. `available: false` when the server runs without one (e.g. tests). */
+export interface OrchestratorState {
+  available: boolean;
+  running: boolean;
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
@@ -22,8 +26,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify(input),
     }),
-  setAutonomy: (id: string, autonomy: Autonomy) =>
-    request<Task>(`/api/tasks/${encodeURIComponent(id)}/autonomy`, { method: "PUT", body: JSON.stringify({ autonomy }) }),
+  setModels: (id: string, input: SetModelsInput) =>
+    request<Task>(`/api/tasks/${encodeURIComponent(id)}/models`, { method: "PUT", body: JSON.stringify(input) }),
+  stepTask: (id: string) => request<{ ok: true }>(`/api/tasks/${encodeURIComponent(id)}/step`, { method: "POST" }),
+  getOrchestrator: () => request<OrchestratorState>("/api/orchestrator"),
+  setOrchestrator: (running: boolean) => request<OrchestratorState>("/api/orchestrator", { method: "PUT", body: JSON.stringify({ running }) }),
   getPolicy: () => request<RiskPolicy>("/api/policy"),
   listRuns: () => request<TestRun[]>("/api/runs"),
   getRun: (id: string) => request<RunDetail>(`/api/runs/${encodeURIComponent(id)}`),

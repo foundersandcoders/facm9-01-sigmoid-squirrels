@@ -1,23 +1,31 @@
-import { pipelineFor, pipelinePosition, type Actor, type Autonomy, type TaskStatus } from "../../../shared/lifecycle";
+import { pipelineFor, pipelinePosition, type Actor, type TaskStatus } from "../../../shared/lifecycle";
 import { verifyAttrs } from "../../verify/core/contract";
 
-const WHO: Record<Actor, string> = { agent: "an agent", human: "you", system: "the factory" };
+const WHO: Record<Actor, string> = { agent: "an agent", system: "the factory" };
 
 export interface PipelineProgressProps {
   status: TaskStatus;
-  /** Skipped human gates are left out of the pipeline. */
-  autonomy?: Autonomy;
+  /** From the task's context. `false` leaves the browser check out; unknown keeps it. */
+  needsBrowser?: boolean;
   /** One-line version for tables. */
   compact?: boolean;
 }
 
 /** Where a task is in the pipeline, who is acting on it, and what comes next. */
-export function PipelineProgress({ status, autonomy = "supervised", compact = false }: PipelineProgressProps) {
-  const { index, total, stage, next } = pipelinePosition(status, autonomy);
-  const stages = pipelineFor(autonomy, status);
+export function PipelineProgress({ status, needsBrowser, compact = false }: PipelineProgressProps) {
+  const { index, total, stage, next } = pipelinePosition(status, { needsBrowser });
+  const stages = pipelineFor({ needsBrowser, current: status });
   const escalated = index === -1;
   const step = escalated ? 0 : index + 1;
-  const attrs = verifyAttrs({ unit: "PipelineProgress", status, autonomy, step, total, actor: stage.actor, next: next?.status ?? "" });
+  const attrs = verifyAttrs({
+    unit: "PipelineProgress",
+    status,
+    "needs-browser": needsBrowser === undefined ? "unknown" : needsBrowser,
+    step,
+    total,
+    actor: stage.actor,
+    next: next?.status ?? "",
+  });
 
   if (compact) {
     return (
@@ -37,16 +45,16 @@ export function PipelineProgress({ status, autonomy = "supervised", compact = fa
         {stages.map((s, i) => {
           const state = escalated ? "upcoming" : i < index ? "done" : i === index ? "current" : "upcoming";
           return (
-            <li key={s.status} data-state={state} data-actor={s.actor} aria-current={state === "current" ? "step" : undefined}>
+            <li key={s.status} data-status={s.status} data-state={state} data-actor={s.actor} aria-current={state === "current" ? "step" : undefined}>
               <span className="pipeline__dot" aria-hidden="true">{state === "done" ? "✓" : i + 1}</span>
               <span className="pipeline__label">{s.label}</span>
-              {s.actor === "human" && <span className="pipeline__you">you</span>}
             </li>
           );
         })}
       </ol>
-      <p className="pipeline__now" data-actor={stage.actor}>
-        <strong>{escalated ? "Escalated" : `Stage ${step} of ${total}: ${stage.label}`}</strong>. {stage.doing}. Waiting on {WHO[stage.actor]}.
+      <p className="pipeline__now" data-actor={stage.actor} data-escalated={escalated}>
+        <strong>{escalated ? "Escalated" : `Stage ${step} of ${total}: ${stage.label}`}</strong>. {stage.doing}.{" "}
+        {escalated ? "Waiting for a decision." : `Waiting on ${WHO[stage.actor]}.`}
       </p>
       {next && (
         <p className="pipeline__then">

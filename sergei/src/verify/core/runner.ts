@@ -38,6 +38,15 @@ export function makeActContext(root: HTMLElement): ActContext {
       el.dispatchEvent(new Event("input", { bubbles: true }));
       await settle();
     },
+    async select(selector, value) {
+      const el = root.querySelector<HTMLSelectElement>(selector);
+      if (!el) throw new Error(`act.select: no element matching "${selector}"`);
+      if (!Array.from(el.options).some((o) => o.value === value)) throw new Error(`act.select: "${selector}" has no option "${value}"`);
+      el.value = value;
+      // React listens to "change" on <select>.
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+      await settle();
+    },
     wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   };
 }

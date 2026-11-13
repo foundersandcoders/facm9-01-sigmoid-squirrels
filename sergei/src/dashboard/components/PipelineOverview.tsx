@@ -1,5 +1,5 @@
 import type { TaskSummary } from "../../../shared/api";
-import { AWAITING_HUMAN, PIPELINE } from "../../../shared/lifecycle";
+import { AWAITING_HUMAN, ESCALATED_STAGE, PIPELINE } from "../../../shared/lifecycle";
 import { verifyAttrs } from "../../verify/core/contract";
 
 export interface PipelineOverviewProps {
@@ -25,7 +25,7 @@ export function PipelineOverview({ tasks }: PipelineOverviewProps) {
             <strong>{inFlight}</strong> in flight · <strong>{done}</strong> done
             {awaiting > 0 && (
               <>
-                {" "}· <strong className="overview__awaiting">{awaiting} need you</strong>
+                {" "}· <strong className="overview__awaiting">{awaiting} need a decision</strong>
               </>
             )}
           </>
@@ -39,9 +39,9 @@ export function PipelineOverview({ tasks }: PipelineOverviewProps) {
           </li>
         ))}
         {escalated > 0 && (
-          <li data-status="escalated" data-actor="human" data-count={escalated}>
+          <li data-status="escalated" data-actor={ESCALATED_STAGE.actor} data-count={escalated}>
             <span className="overview__count">{escalated}</span>
-            <span className="overview__label">Escalated</span>
+            <span className="overview__label">{ESCALATED_STAGE.label}</span>
           </li>
         )}
       </ol>
