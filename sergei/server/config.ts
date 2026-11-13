@@ -66,6 +66,11 @@ export function loadConfig(env: Env = process.env, cwd = process.cwd()): Factory
       browserBaseUrl: env.FACTORY_BROWSER_URL ?? "http://localhost:4321",
       browserMcp,
       tickMs: num(env.FACTORY_TICK_MS, 5000),
+      breakers: {
+        taskBudgetUsd: num(env.FACTORY_TASK_BUDGET_USD, 30),
+        dailyBudgetUsd: num(env.FACTORY_DAILY_BUDGET_USD, 150),
+        escalationsInARow: num(env.FACTORY_ESCALATIONS_IN_A_ROW, 3),
+      },
     },
   };
 }

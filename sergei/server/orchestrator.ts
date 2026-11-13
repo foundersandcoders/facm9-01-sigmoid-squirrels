@@ -88,6 +88,8 @@ export interface OrchestratorConfig {
   /** The branch PRs target, named in the review and PR prompts (default "main"). */
   baseBranch?: string;
   tickMs: number;
+  /** Circuit breakers (AUTONOMOUS-OPERATION §6). 0 turns one off. */
+  breakers?: { taskBudgetUsd: number; dailyBudgetUsd: number; escalationsInARow: number };
   now?: () => Date;
 }
 
@@ -133,6 +135,7 @@ export class Orchestrator {
     if (this.ticking) return false;
     // The kill switch (AUTONOMOUS-OPERATION §6): a halted factory takes no steps.
     if (await this.db.getHalt()) return false;
+    if (await this.tripBreakers()) return false;
     this.ticking = true;
     try {
       const id = await this.nextTask();
@@ -150,6 +153,11 @@ export class Orchestrator {
     try {
       const task = await this.db.getTask(taskId);
       if (!task || !FACTORY_STAGES.has(task.status)) return;
+      // Per-task budget: a task that has spent its share stops for a decision (v2 §19).
+      const budget = this.config.breakers?.taskBudgetUsd ?? 0;
+      if (budget > 0 && task.costUsd >= budget) {
+        return await this.escalate(task, `The task reached its budget: $${task.costUsd.toFixed(2)} of $${budget.toFixed(2)}.`);
+      }
       if (task.status === "backlog") return await this.setUp(task);
       if (task.status === "browser_check") return await this.browserCheck(task);
       if (task.status === "awaiting_merge") return await this.watchPr(task);
@@ -160,6 +168,32 @@ export class Orchestrator {
     } finally {
       this.busy.delete(taskId);
     }
+  }
+
+  /**
+   * Halt the factory when something looks wrong and nobody is watching: daily spend over budget, or several
+   * escalations in a row with no merge in between. Only a person resumes. Returns true when it halted.
+   */
+  private async tripBreakers(): Promise<boolean> {
+    const b = this.config.breakers;
+    if (!b) return false;
+    let reason: string | null = null;
+    if (b.dailyBudgetUsd > 0) {
+      const today = `${this.now().toISOString().slice(0, 10)}T00:00:00Z`;
+      const spent = await this.db.spendSince(today);
+      if (spent >= b.dailyBudgetUsd) reason = `Daily budget reached: $${spent.toFixed(2)} of $${b.dailyBudgetUsd.toFixed(2)} spent today (UTC).`;
+    }
+    if (!reason && b.escalationsInARow > 0) {
+      const outcomes = await this.db.recentOutcomes(b.escalationsInARow);
+      if (outcomes.length === b.escalationsInARow && outcomes.every((o) => o === "escalated")) {
+        reason = `${b.escalationsInARow} tasks escalated in a row with no merge in between.`;
+      }
+    }
+    if (!reason) return false;
+    await this.db.setHalt({ reason, by: "factory" });
+    await this.db.addNotification(`Factory halted by a circuit breaker: ${reason}`, null, "factory");
+    this.stop();
+    return true;
   }
 
   /* ------------------------------ Moves ------------------------------ */

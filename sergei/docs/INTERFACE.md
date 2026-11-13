@@ -174,6 +174,16 @@ factory resume --json                 # a person only (exit 5 for agents)
 factory notify --message "..." --json # a message for people (dashboard and `factory notifications`)
 ```
 
+**Circuit breakers** stop the factory when something looks wrong and nobody is watching:
+
+| Breaker | Default | Effect |
+| --- | --- | --- |
+| Spend per task (`FACTORY_TASK_BUDGET_USD`) | 30 USD | The task escalates before its next step |
+| Spend per day, UTC (`FACTORY_DAILY_BUDGET_USD`) | 150 USD | The factory halts and notifies |
+| Escalations in a row with no merge (`FACTORY_ESCALATIONS_IN_A_ROW`) | 3 | The factory halts and notifies |
+
+A halt by a breaker looks like any other halt (`factory status`, a `notification` event). Only a person resumes it. Set a value to 0 to turn that breaker off.
+
 ## HTTP API
 
 The CLI is a thin wrapper; agents may call the API directly with the same rules. Every route is under `/api`, takes and returns JSON, validates input, and records the `X-Factory-Actor` header. The server listens on `127.0.0.1` only.

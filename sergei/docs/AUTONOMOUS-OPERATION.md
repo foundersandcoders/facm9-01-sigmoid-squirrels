@@ -140,6 +140,8 @@ If any check fails, the task goes back by the normal rules. A high-risk PR stays
 
 ## 6. Circuit breakers
 
+> **Built:** spend per task, spend per day and escalations in a row (`server/orchestrator.ts`, `tripBreakers`). Reverts and a red `main` gate are not, because the factory no longer merges.
+
 These replace the person who would otherwise notice that something is going wrong. Each one halts the loop and notifies a person:
 
 | Breaker | Default |

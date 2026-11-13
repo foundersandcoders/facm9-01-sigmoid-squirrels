@@ -358,6 +358,21 @@ export class FactoryDb {
     }));
   }
 
+  /** Agent spend since a time (ISO, UTC), across every task, plan and conductor run. */
+  async spendSince(since: string): Promise<number> {
+    const [row] = await this.all("SELECT coalesce(sum(cost_usd), 0)::DOUBLE AS total FROM agent_runs WHERE started_at >= CAST($1 AS TIMESTAMP)", [since.replace("T", " ").replace("Z", "")]);
+    return Number(row?.total ?? 0);
+  }
+
+  /** The last `n` outcomes (done or escalated), newest first, for the escalation breaker. */
+  async recentOutcomes(n: number): Promise<string[]> {
+    const rows = await this.all(
+      `SELECT json_extract_string(payload, '$.to') AS outcome FROM events
+       WHERE type = 'status_changed' AND json_extract_string(payload, '$.to') IN ('done', 'escalated') ORDER BY id DESC LIMIT ${Math.max(1, Math.floor(n))}`,
+    );
+    return rows.map((r) => String(r.outcome));
+  }
+
   /** A message for a person (AUTONOMOUS-OPERATION §3: factory notify). Stored as an event; `taskId` null for the factory. */
   async addNotification(message: string, taskId: string | null, by: string): Promise<void> {
     await this.exec("INSERT INTO events (task_id, type, payload) VALUES ($1, 'notification', $2)", [taskId, JSON.stringify({ message, by })]);

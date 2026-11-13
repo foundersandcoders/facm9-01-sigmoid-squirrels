@@ -582,6 +582,42 @@ describe("failures and the loop", () => {
     expect(await db.taskQueue(["backlog"])).not.toContain(waiting.id);
   });
 
+  it("escalates a task that reached its budget, before running anything more", async () => {
+    make({ breakers: { taskBudgetUsd: 1, dailyBudgetUsd: 0, escalationsInARow: 0 } });
+    const task = await newTask();
+    const stages = await drive(task.id);
+    expect(stages.at(-1)).toBe("escalated");
+    expect((await get(task.id)).context.escalation).toMatch(/reached its budget: \$1\.00 of \$1\.00/);
+    // Four agent runs at $0.25 reach $1.00; nothing runs after that.
+    expect(fakes.calls.length).toBe(4);
+  });
+
+  it("halts on the daily budget, and takes no steps until a person resumes", async () => {
+    make({ breakers: { taskBudgetUsd: 0, dailyBudgetUsd: 1, escalationsInARow: 0 } });
+    const task = await newTask();
+    while (await orch.tick()) {
+      // tick until the breaker halts the loop
+    }
+    expect((await db.getHalt())?.reason).toMatch(/Daily budget reached: \$1\.00 of \$1\.00/);
+    expect((await db.listNotifications())[0]!.message).toMatch(/circuit breaker/);
+    expect((await get(task.id)).status).not.toBe("done");
+    expect(fakes.calls.length).toBe(4);
+  });
+
+  it("halts after escalations in a row with no merge in between", async () => {
+    make({ breakers: { taskBudgetUsd: 0, dailyBudgetUsd: 0, escalationsInARow: 2 } });
+    fakes.testsPassBeforeChange = true;
+    const a = await newTask({ title: "A" });
+    const b = await newTask({ title: "B" });
+    const c = await newTask({ title: "C" });
+    while (await orch.tick()) {
+      // tick until the breaker halts the loop
+    }
+    const statuses = [(await get(a.id)).status, (await get(b.id)).status, (await get(c.id)).status];
+    expect(statuses.filter((s) => s === "escalated")).toHaveLength(2);
+    expect((await db.getHalt())?.reason).toBe("2 tasks escalated in a row with no merge in between.");
+  });
+
   it("takes no steps while halted", async () => {
     const task = await newTask();
     await db.setHalt({ reason: "kill switch test", by: "human" });
