@@ -37,7 +37,7 @@ flowchart LR
 
 ## 2. What "fully autonomous" means
 
-There are no autonomy modes: the lifecycle (`shared/lifecycle.ts`) has no scope or design gates at all, and the decider answers every phase's questions, once per stage. Each task picks a **model level** instead (`shared/models.ts`): `deep` (default: Fable plans, Opus builds), `balanced` (Opus, Sonnet) or `fast` (Sonnet, Haiku), with per-phase overrides. On top of v2 we add:
+There are no autonomy modes: the lifecycle (`shared/lifecycle.ts`) has no scope or design gates at all, and the decider answers every phase's questions, once per stage. Every phase is its own agent with its own model (`shared/models.ts`): by default Fable for scoping, design, review, the decider and the retro, Opus for tests, implement, browser check and PR text. The defaults are saved (`factory defaults`, the dashboard's Models page) and a task can override single phases (`factory models <task>`). On top of v2 we add:
 
 1. **The orchestrator agent replaces the person at the plan gate and on escalations**, within the limits in section 4.
 2. **The factory merges its own PRs** when the merge policy (section 5) passes. This reverses v2's "the factory never merges", on purpose.

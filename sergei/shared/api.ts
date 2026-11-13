@@ -1,7 +1,7 @@
 /** Request/response contracts for the factory API. Validated on the server, typed on the client. */
 import { z } from "zod";
 import { TASK_STATUSES, type TaskStatus } from "./lifecycle";
-import { ModelLevelSchema, PhaseModels, type ModelLevel, type Phase } from "./models";
+import { PhaseModels, PhaseSchema, type Phase } from "./models";
 
 export const TaskStatusSchema = z.enum(TASK_STATUSES);
 
@@ -10,20 +10,28 @@ export const CreateTaskInput = z.object({
   description: z.string().trim().max(5000).default(""),
   /** The issue this task builds, e.g. "#12". One task per ticket. */
   ticketKey: z.string().trim().min(1).max(100).optional(),
-  modelLevel: ModelLevelSchema.optional(),
+  /** Per-phase model overrides for this task; other phases use the factory defaults. */
   phaseModels: PhaseModels.default({}),
 });
 export type CreateTaskInput = z.input<typeof CreateTaskInput>;
 
-/** Change a task's model level and/or per-phase overrides. A phase set to null drops its override. */
+/** Change a task's per-phase overrides: set some, clear others (they fall back to the factory default). */
 export const SetModelsInput = z
   .object({
-    modelLevel: ModelLevelSchema.optional(),
     phaseModels: PhaseModels.optional(),
-    clear: z.array(z.string()).default([]),
+    clear: z.array(PhaseSchema).default([]),
   })
-  .refine((m) => m.modelLevel || m.phaseModels || m.clear.length > 0, "Give a model level, phase models or phases to clear");
+  .refine((m) => (m.phaseModels && Object.keys(m.phaseModels).length > 0) || m.clear.length > 0, "Give phase models to set or phases to clear");
 export type SetModelsInput = z.input<typeof SetModelsInput>;
+
+/** Change the factory's default model for some phases. */
+export const SetDefaultModelsInput = z.object({ phaseModels: PhaseModels }).refine((m) => Object.keys(m.phaseModels).length > 0, "Give at least one phase");
+export type SetDefaultModelsInput = z.input<typeof SetDefaultModelsInput>;
+
+/** GET/PUT /api/models: the defaults, and what each phase resolves to. */
+export interface DefaultModels {
+  phaseModels: Record<Phase, string>;
+}
 
 export const FeedbackInput = z
   .object({
@@ -50,7 +58,6 @@ export interface TaskSummary {
   title: string;
   ticketKey: string | null;
   status: TaskStatus;
-  modelLevel: ModelLevel;
   attempts: number;
   costUsd: number;
   screenshotCount: number;

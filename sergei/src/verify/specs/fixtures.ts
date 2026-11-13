@@ -21,7 +21,6 @@ export const task = (id: string, title: string, status: TaskSummary["status"], e
   title,
   ticketKey: null,
   status,
-  modelLevel: "deep",
   attempts: 0,
   costUsd: 0,
   screenshotCount: 0,

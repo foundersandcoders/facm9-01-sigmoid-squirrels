@@ -1,4 +1,4 @@
-import type { CreateTaskInput, Feedback, FeedbackInput, RunDetail, SetModelsInput, StartRunInput, Task, TaskDetail, TaskSummary, TestRun } from "../../shared/api";
+import type { CreateTaskInput, DefaultModels, Feedback, FeedbackInput, RunDetail, SetDefaultModelsInput, SetModelsInput, StartRunInput, Task, TaskDetail, TaskSummary, TestRun } from "../../shared/api";
 import type { RiskPolicy } from "../../shared/risk";
 
 /** The orchestrator loop. `available: false` when the server runs without one (e.g. tests). */
@@ -28,6 +28,8 @@ export const api = {
     }),
   setModels: (id: string, input: SetModelsInput) =>
     request<Task>(`/api/tasks/${encodeURIComponent(id)}/models`, { method: "PUT", body: JSON.stringify(input) }),
+  getDefaultModels: () => request<DefaultModels>("/api/models"),
+  setDefaultModels: (input: SetDefaultModelsInput) => request<DefaultModels>("/api/models", { method: "PUT", body: JSON.stringify(input) }),
   stepTask: (id: string) => request<{ ok: true }>(`/api/tasks/${encodeURIComponent(id)}/step`, { method: "POST" }),
   getOrchestrator: () => request<OrchestratorState>("/api/orchestrator"),
   setOrchestrator: (running: boolean) => request<OrchestratorState>("/api/orchestrator", { method: "PUT", body: JSON.stringify({ running }) }),

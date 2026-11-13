@@ -9,9 +9,9 @@
  */
 import { parseArgs } from "node:util";
 import { ACTOR_HEADER, ActorSchema } from "../shared/actor";
-import type { Learning, RunDetail, Task, TaskDetail, TaskSummary, TestRun } from "../shared/api";
+import type { DefaultModels, Learning, RunDetail, Task, TaskDetail, TaskSummary, TestRun } from "../shared/api";
 import { AWAITING_HUMAN, TASK_STATUSES, type TaskStatus } from "../shared/lifecycle";
-import { MODEL_LEVELS, modelPlan, PHASES, type Phase } from "../shared/models";
+import { modelPlan, PHASES, type Phase } from "../shared/models";
 
 export interface CliIo {
   fetch: (url: string, init?: RequestInit) => Promise<Response>;
@@ -51,7 +51,6 @@ type Flags = {
   actor?: string;
   title?: string;
   description?: string;
-  level?: string;
   ticket?: string;
   phase?: string[];
   clear?: string[];
@@ -87,7 +86,7 @@ function table(rows: string[][]): string {
   return rows.map((r) => r.map((cell, i) => (i === r.length - 1 ? cell : cell.padEnd(widths[i]!))).join("  ")).join("\n");
 }
 
-const taskLine = (t: Task | TaskSummary) => `${t.id}  ${t.status}  ${t.modelLevel}  ${t.ticketKey ? `${t.ticketKey} ` : ""}${t.title}`;
+const taskLine = (t: Task | TaskSummary) => `${t.id}  ${t.status}  ${t.ticketKey ? `${t.ticketKey} ` : ""}${t.title}`;
 
 /** `--phase implementing=claude-opus-5-5` (repeatable) as a phase -> model map. */
 function phaseModels(pairs: string[] = []): Partial<Record<Phase, string>> {
@@ -100,9 +99,9 @@ function phaseModels(pairs: string[] = []): Partial<Record<Phase, string>> {
   return out;
 }
 
-function modelsText(t: Task): string {
-  const plan = modelPlan(t.modelLevel, t.phaseModels);
-  return [`level ${t.modelLevel}`, ...PHASES.map((p) => `  ${p.padEnd(14)} ${plan[p]}${t.phaseModels[p] ? "  (override)" : ""}`)].join("\n");
+function modelsText(defaults: Record<Phase, string>, overrides: Partial<Record<Phase, string>> = {}): string {
+  const plan = modelPlan(defaults, overrides);
+  return PHASES.map((p) => `  ${p.padEnd(14)} ${plan[p]}${overrides[p] ? "  (task override)" : ""}`).join("\n");
 }
 
 function decision(name: "approve" | "request_changes" | "comment", commentRequired: boolean): Command["run"] {
@@ -143,8 +142,8 @@ export const COMMANDS: Record<string, Command> = {
       if (flags.waiting) tasks = tasks.filter((t) => AWAITING_HUMAN.has(t.status));
       const text = tasks.length
         ? table([
-            ["ID", "STATUS", "LEVEL", "TRIES", "COST", "TICKET", "TITLE"],
-            ...tasks.map((t) => [t.id, t.status, t.modelLevel, String(t.attempts), `$${t.costUsd.toFixed(2)}`, t.ticketKey ?? "-", t.title]),
+            ["ID", "STATUS", "TRIES", "COST", "TICKET", "TITLE"],
+            ...tasks.map((t) => [t.id, t.status, String(t.attempts), `$${t.costUsd.toFixed(2)}`, t.ticketKey ?? "-", t.title]),
           ])
         : "No tasks.";
       return { data: tasks, text };
@@ -156,6 +155,7 @@ export const COMMANDS: Record<string, Command> = {
     args: 1,
     run: async ({ api, args }) => {
       const d = await api<TaskDetail>("GET", `/api/tasks/${enc(args[0]!)}`);
+      const defaults = (await api<DefaultModels>("GET", "/api/models")).phaseModels;
       const lines = [
         taskLine(d.task),
         ...(d.task.description ? ["", d.task.description] : []),
@@ -164,7 +164,8 @@ export const COMMANDS: Record<string, Command> = {
         ...(d.task.context.decisions?.length ? ["", "Decisions:", ...d.task.context.decisions.map((x) => `  - ${x.stage}: ${x.question} -> ${x.answer}`)] : []),
         "",
         `Attempts ${d.task.attempts}, cost $${d.task.costUsd.toFixed(2)}${d.task.branch ? `, branch ${d.task.branch}` : ""}${d.task.prNumber ? `, PR #${d.task.prNumber}` : ""}`,
-        modelsText(d.task),
+        "Models:",
+        modelsText(defaults, d.task.phaseModels),
         ...(d.agentRuns.length
           ? ["", "Runs:", ...d.agentRuns.map((r) => `  ${r.startedAt}  ${r.stage}/${r.kind}  ${r.status}  ${r.model ?? "-"}  $${r.costUsd.toFixed(2)}  ${r.summary ?? ""}`)]
           : []),
@@ -178,7 +179,7 @@ export const COMMANDS: Record<string, Command> = {
     },
   },
   add: {
-    usage: "add --title <title> [--description <text>] [--ticket <#n>] [--level fast|balanced|deep] [--phase <phase>=<model>]...",
+    usage: "add --title <title> [--description <text>] [--ticket <#n>] [--phase <phase>=<model>]...",
     summary: "Create a task in backlog (one per ticket)",
     args: 0,
     run: async ({ api, flags }) => {
@@ -186,7 +187,6 @@ export const COMMANDS: Record<string, Command> = {
         title: need(flags.title, "title"),
         ...(flags.description ? { description: flags.description } : {}),
         ...(flags.ticket ? { ticketKey: flags.ticket } : {}),
-        ...(flags.level ? { modelLevel: oneOf(flags.level, MODEL_LEVELS, "model level") } : {}),
         phaseModels: phaseModels(flags.phase),
       };
       const task = await api<Task>("POST", "/api/tasks", body);
@@ -197,18 +197,29 @@ export const COMMANDS: Record<string, Command> = {
   changes: { usage: "changes <task> --comment <text>", summary: "Send an escalated task back with changes (comment required)", args: 1, run: decision("request_changes", true) },
   comment: { usage: "comment <task> --comment <text>", summary: "Add a comment without moving the task", args: 1, run: decision("comment", true) },
   models: {
-    usage: "models <task> [--level fast|balanced|deep] [--phase <phase>=<model>]... [--clear <phase>]...",
-    summary: "Show or change which models run a task",
+    usage: "models <task> [--phase <phase>=<model>]... [--clear <phase>]...",
+    summary: "Show or change a task's model per phase (overrides of the factory defaults)",
     args: 1,
     run: async ({ api, args, flags }) => {
       const id = enc(args[0]!);
       const change = {
-        ...(flags.level ? { modelLevel: oneOf(flags.level, MODEL_LEVELS, "model level") } : {}),
         ...(flags.phase?.length ? { phaseModels: phaseModels(flags.phase) } : {}),
         ...(flags.clear?.length ? { clear: flags.clear.map((p) => oneOf(p, PHASES, "phase")) } : {}),
       };
       const task = Object.keys(change).length ? await api<Task>("PUT", `/api/tasks/${id}/models`, change) : (await api<TaskDetail>("GET", `/api/tasks/${id}`)).task;
-      return { data: { modelLevel: task.modelLevel, phaseModels: task.phaseModels, plan: modelPlan(task.modelLevel, task.phaseModels) }, text: modelsText(task) };
+      const defaults = (await api<DefaultModels>("GET", "/api/models")).phaseModels;
+      return { data: { overrides: task.phaseModels, plan: modelPlan(defaults, task.phaseModels) }, text: modelsText(defaults, task.phaseModels) };
+    },
+  },
+  defaults: {
+    usage: "defaults [--phase <phase>=<model>]...",
+    summary: "Show or change the factory's default model for each phase",
+    args: 0,
+    run: async ({ api, flags }) => {
+      const res = flags.phase?.length
+        ? await api<DefaultModels>("PUT", "/api/models", { phaseModels: phaseModels(flags.phase) })
+        : await api<DefaultModels>("GET", "/api/models");
+      return { data: res, text: modelsText(res.phaseModels) };
     },
   },
   step: {
@@ -315,7 +326,6 @@ function parse(argv: string[]): { positionals: string[]; flags: Flags } {
         actor: { type: "string" },
         title: { type: "string" },
         description: { type: "string" },
-        level: { type: "string" },
         ticket: { type: "string" },
         phase: { type: "string", multiple: true },
         clear: { type: "string", multiple: true },

@@ -215,23 +215,26 @@ describe("happy path", () => {
   });
 });
 
-describe("model levels", () => {
-  it("deep (the default): Fable plans, Opus builds", async () => {
+describe("models per phase", () => {
+  it("by default: Fable for scoping, design, review and the decider; Opus for tests, implement, browser check and PR text", async () => {
+    fakes.script("implement", { ...DEFAULTS.implement, questions: ["Which date format?"] });
+    fakes.script("decider", { summary: "ok", decisions: [{ question: "Which date format?", answer: "ISO 8601", needsHuman: false }] });
     const task = await newTask();
     await drive(task.id);
     const model = (p: Phase) => fakes.calls.find((c) => c.phase === p)?.model;
-    expect([model("scoping"), model("design")]).toEqual([MODELS.fable, MODELS.fable]);
-    expect([model("implement"), model("review"), model("browser check")]).toEqual([MODELS.opus, MODELS.opus, MODELS.opus]);
+    expect([model("scoping"), model("design"), model("review"), model("decider")]).toEqual([MODELS.fable, MODELS.fable, MODELS.fable, MODELS.fable]);
+    expect([model("test writing"), model("implement"), model("browser check"), model("pull request text")]).toEqual([MODELS.opus, MODELS.opus, MODELS.opus, MODELS.opus]);
     expect((await db.listAgentRuns(task.id)).find((r) => r.stage === "scoping")?.model).toBe(MODELS.fable);
   });
 
-  it("uses the task's level and per-phase overrides", async () => {
-    const task = await newTask({ modelLevel: "fast", phaseModels: { implementing: MODELS.opus } });
+  it("uses the saved factory defaults, and a task's overrides win", async () => {
+    await db.setDefaultModels({ design: MODELS.opus });
+    const task = await newTask({ phaseModels: { implementing: MODELS.sonnet } });
     await drive(task.id);
     const model = (p: Phase) => fakes.calls.find((c) => c.phase === p)?.model;
-    expect(model("scoping")).toBe(MODELS.sonnet);
-    expect(model("test writing")).toBe(MODELS.haiku);
-    expect(model("implement")).toBe(MODELS.opus);
+    expect(model("design")).toBe(MODELS.opus);
+    expect(model("implement")).toBe(MODELS.sonnet);
+    expect(model("scoping")).toBe(MODELS.fable);
   });
 });
 

@@ -2,7 +2,6 @@ import { createElement } from "react";
 import { z } from "zod";
 import { TaskStatusSchema } from "../../../shared/api";
 import { AWAITING_HUMAN } from "../../../shared/lifecycle";
-import { LEVEL_INFO, ModelLevelSchema } from "../../../shared/models";
 import { TaskTable, type TaskTableProps } from "../../dashboard/components/TaskTable";
 import { registerUnit } from "../core/registry";
 import { task } from "./fixtures";
@@ -10,7 +9,7 @@ import { task } from "./fixtures";
 registerUnit<TaskTableProps>({
   id: "TaskTable",
   title: "TaskTable",
-  description: "List of tasks with ticket, status, model level, attempts, cost, and a 'Needs you' marker for escalated tasks.",
+  description: "List of tasks with ticket, status, attempts, cost, and a 'Needs you' marker for escalated tasks.",
   kind: "component",
   render: (props) => createElement(TaskTable, props),
   propsSchema: z.object({
@@ -20,7 +19,6 @@ registerUnit<TaskTableProps>({
         title: z.string().min(1),
         ticketKey: z.string().nullable(),
         status: TaskStatusSchema,
-        modelLevel: ModelLevelSchema,
         attempts: z.number().int().nonnegative(),
         costUsd: z.number().nonnegative(),
         screenshotCount: z.number().int().nonnegative(),
@@ -31,13 +29,13 @@ registerUnit<TaskTableProps>({
   fixtures: [
     {
       id: "mixed",
-      description: "Tasks across the pipeline at different levels, one escalated.",
+      description: "Tasks across the pipeline, one escalated.",
       props: {
         tasks: [
           task("a", "Add login page", "escalated", { ticketKey: "#7", screenshotCount: 4, attempts: 3, costUsd: 4.567 }),
-          task("b", "Fix nav overflow", "implementing", { ticketKey: "#9", attempts: 1, costUsd: 0.5, modelLevel: "balanced" }),
+          task("b", "Fix nav overflow", "implementing", { ticketKey: "#9", attempts: 1, costUsd: 0.5 }),
           task("c", "Scope billing", "scoping", { costUsd: 0.1 }),
-          task("d", "Write README", "done", { screenshotCount: 1, costUsd: 1.2, modelLevel: "fast" }),
+          task("d", "Write README", "done", { screenshotCount: 1, costUsd: 1.2 }),
           task("e", "Tidy spacing", "reviewing", { attempts: 2 }),
           task("f", "Fix typo", "browser_check"),
         ],
@@ -60,19 +58,16 @@ registerUnit<TaskTableProps>({
   invariants: [
     {
       id: "row-cells-match-task",
-      description: "Each row shows the task's ticket, status, model level label, attempts and cost to 2 decimals",
+      description: "Each row shows the task's ticket, status, attempts and cost to 2 decimals",
       check: ({ root, props }) => {
         const rows = Array.from(root.querySelectorAll<HTMLElement>("tbody tr"));
         const bad = props.tasks.filter((t, i) => {
           const row = rows[i];
           if (!row) return true;
-          const level = row.querySelector<HTMLElement>(".level-badge");
           const cost = row.querySelector(".task-table__cost")?.textContent ?? "";
           return (
             row.querySelector(".task-table__ticket")?.textContent !== (t.ticketKey ?? "") ||
             row.querySelector(".status-badge")?.getAttribute("data-status") !== t.status ||
-            level?.dataset.level !== t.modelLevel ||
-            level.textContent !== LEVEL_INFO[t.modelLevel].label ||
             row.querySelector(".task-table__attempts")?.textContent !== String(t.attempts) ||
             !/^\$\d+\.\d\d$/.test(cost) ||
             cost !== `$${t.costUsd.toFixed(2)}`

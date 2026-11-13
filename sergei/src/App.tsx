@@ -1,4 +1,5 @@
 import { HomePage } from "./dashboard/pages/HomePage";
+import { ModelsPage } from "./dashboard/pages/ModelsPage";
 import { RunPage } from "./dashboard/pages/RunPage";
 import { RunsPage } from "./dashboard/pages/RunsPage";
 import { TaskPage } from "./dashboard/pages/TaskPage";
@@ -7,6 +8,7 @@ import { UnitPage } from "./verify/harness/UnitPage";
 
 function route([section, id]: string[]) {
   if (section === "tasks" && id) return <TaskPage id={id} />;
+  if (section === "models") return <ModelsPage />;
   if (section === "runs") return id ? <RunPage id={id} /> : <RunsPage />;
   return <HomePage />;
 }
@@ -24,6 +26,7 @@ export function App() {
       <nav className="topbar">
         <a href="/" className="topbar__brand">Software Factory</a>
         <a href="/">Tasks</a>
+        <a href="/models">Models</a>
         <a href="/runs">Test runs</a>
         <a href="/verify">Verification</a>
       </nav>

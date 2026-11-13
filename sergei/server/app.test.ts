@@ -147,29 +147,41 @@ describe("timestamps", () => {
 });
 
 describe("models", () => {
-  it("default to the deep level and can be chosen at creation", async () => {
-    const a = (await (await post("/api/tasks", { title: "A" })).json()) as Task;
-    const b = (await (await post("/api/tasks", { title: "B", modelLevel: "fast", phaseModels: { implementing: "claude-opus-5-5" } })).json()) as Task;
-    expect([a.modelLevel, b.modelLevel]).toEqual(["deep", "fast"]);
-    expect(b.phaseModels).toEqual({ implementing: "claude-opus-5-5" });
+  it("default per phase: Fable judges, Opus builds; a task can override phases at creation", async () => {
+    const defaults = (await (await app.request("/api/models")).json()) as { phaseModels: Record<string, string> };
+    expect(defaults.phaseModels).toEqual({
+      scoping: "claude-fable-5-2", design: "claude-fable-5-2", reviewing: "claude-fable-5-2", decider: "claude-fable-5-2", retro: "claude-fable-5-2",
+      test_writing: "claude-opus-5-5", implementing: "claude-opus-5-5", browser_check: "claude-opus-5-5", pr: "claude-opus-5-5",
+    });
+    const b = (await (await post("/api/tasks", { title: "B", phaseModels: { implementing: "claude-sonnet-5-5" } })).json()) as Task;
+    expect(b.phaseModels).toEqual({ implementing: "claude-sonnet-5-5" });
     expect((await post("/api/tasks", { title: "C", phaseModels: { implementing: "gpt-5" } })).status).toBe(400);
     expect((await post("/api/tasks", { title: "C", phaseModels: { cooking: "claude-opus-5-5" } })).status).toBe(400);
   });
 
-  it("can be changed per task, overrides cleared, and the change is recorded with its actor", async () => {
+  it("factory defaults can be changed and are saved", async () => {
+    const put = (body: unknown) => app.request("/api/models", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const res = (await (await put({ phaseModels: { browser_check: "claude-sonnet-5-5" } })).json()) as { phaseModels: Record<string, string> };
+    expect(res.phaseModels).toMatchObject({ browser_check: "claude-sonnet-5-5", scoping: "claude-fable-5-2" });
+    expect((await db.getDefaultModels()).browser_check).toBe("claude-sonnet-5-5");
+    expect((await put({ phaseModels: {} })).status).toBe(400);
+    expect((await put({ phaseModels: { browser_check: "nope" } })).status).toBe(400);
+  });
+
+  it("task overrides can be set and cleared, and the change is recorded with its actor", async () => {
     const task = await db.createTask({ title: "x", description: "", phaseModels: { reviewing: "claude-opus-5-5" } });
     const put = (body: unknown) =>
       app.request(`/api/tasks/${task.id}/models`, { method: "PUT", headers: { "content-type": "application/json", "x-factory-actor": "agent:conductor" }, body: JSON.stringify(body) });
-    const changed = (await (await put({ modelLevel: "balanced", phaseModels: { design: "claude-fable-5-2" }, clear: ["reviewing"] })).json()) as Task;
-    expect(changed).toMatchObject({ modelLevel: "balanced", phaseModels: { design: "claude-fable-5-2" } });
-    expect((await put({ modelLevel: "yolo" })).status).toBe(400);
+    const changed = (await (await put({ phaseModels: { design: "claude-opus-5-5" }, clear: ["reviewing"] })).json()) as Task;
+    expect(changed.phaseModels).toEqual({ design: "claude-opus-5-5" });
+    expect((await put({ clear: ["cooking"] })).status).toBe(400);
     expect((await put({})).status).toBe(400);
     const detail = (await (await app.request(`/api/tasks/${task.id}`)).json()) as TaskDetail;
-    expect(detail.events.at(-1)).toMatchObject({ type: "models_changed", payload: { to: { modelLevel: "balanced" }, by: "agent:conductor" } });
+    expect(detail.events.at(-1)).toMatchObject({ type: "models_changed", payload: { to: { design: "claude-opus-5-5" }, by: "agent:conductor" } });
   });
 
   it("404s for an unknown task", async () => {
-    const res = await app.request("/api/tasks/nope/models", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ modelLevel: "fast" }) });
+    const res = await app.request("/api/tasks/nope/models", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ clear: ["design"] }) });
     expect(res.status).toBe(404);
   });
 });

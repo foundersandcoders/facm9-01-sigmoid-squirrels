@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import type { FeedbackInput, TaskDetail } from "../../../shared/api";
-import { LEVEL_INFO, type ModelLevel } from "../../../shared/models";
+import { DEFAULT_PHASE_MODELS, PHASES, type PhaseModels } from "../../../shared/models";
 import { api } from "../api";
 import { AgentRunList } from "../components/AgentRunList";
 import { FeedbackPanel } from "../components/FeedbackPanel";
-import { ModelPicker } from "../components/ModelPicker";
+import { ModelPicker, type ModelChange } from "../components/ModelPicker";
 import { PipelineProgress } from "../components/PipelineProgress";
 import { ScreenshotGallery } from "../components/ScreenshotGallery";
 import { StatusBadge } from "../components/StatusBadge";
@@ -13,7 +13,17 @@ import { TaskNotes } from "../components/TaskNotes";
 
 const DECISION_LABEL = { approve: "Retried the stage", request_changes: "Requested changes", comment: "Commented" } as const;
 
-const levelLabel = (value: unknown) => (typeof value === "string" && value in LEVEL_INFO ? LEVEL_INFO[value as ModelLevel].label : String(value));
+/** "implementing → claude-sonnet-5-5, cleared reviewing" from a models_changed event's before/after overrides. */
+export function describeModelChange(from: unknown, to: unknown): string {
+  const before = (from ?? {}) as Record<string, unknown>;
+  const after = (to ?? {}) as Record<string, unknown>;
+  const parts = PHASES.flatMap((p) => {
+    if (after[p] !== undefined && after[p] !== before[p]) return [`${p} → ${String(after[p])}`];
+    if (after[p] === undefined && before[p] !== undefined) return [`cleared ${p}`];
+    return [];
+  });
+  return parts.length > 0 ? parts.join(", ") : "no change";
+}
 
 export function TaskPage({ id }: { id: string }) {
   const [detail, setDetail] = useState<TaskDetail | null>(null);
@@ -24,7 +34,8 @@ export function TaskPage({ id }: { id: string }) {
   const [startingRun, setStartingRun] = useState(false);
   const [modelsError, setModelsError] = useState<string | null>(null);
   /** Shown immediately on change; cleared once saved (or rolled back on error). */
-  const [pendingLevel, setPendingLevel] = useState<ModelLevel | null>(null);
+  const [pendingOverrides, setPendingOverrides] = useState<PhaseModels | null>(null);
+  const [defaults, setDefaults] = useState<PhaseModels>(DEFAULT_PHASE_MODELS);
   const [stepping, setStepping] = useState(false);
   const [stepNote, setStepNote] = useState<string | null>(null);
 
@@ -32,18 +43,25 @@ export function TaskPage({ id }: { id: string }) {
     api.getTask(id).then(setDetail, (err: unknown) => setLoadError(err instanceof Error ? err.message : String(err)));
   }, [id]);
   useEffect(load, [load]);
+  useEffect(() => {
+    // If the defaults can't be loaded, show the built-in ones.
+    api.getDefaultModels().then((d) => setDefaults(d.phaseModels), () => setDefaults(DEFAULT_PHASE_MODELS));
+  }, []);
 
-  async function changeLevel(modelLevel: ModelLevel) {
-    setPendingLevel(modelLevel);
+  async function changeModel({ phase, model }: ModelChange) {
+    const current: PhaseModels = { ...detail?.task.phaseModels };
+    if (model === null) delete current[phase];
+    else current[phase] = model;
+    setPendingOverrides(current);
     setModelsError(null);
     try {
-      const updated = await api.setModels(id, { modelLevel });
+      const updated = await api.setModels(id, model === null ? { clear: [phase] } : { phaseModels: { [phase]: model } });
       setDetail((d) => (d ? { ...d, task: updated } : d));
       load(); // refresh history
     } catch (err) {
       setModelsError(`Couldn't change models: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
-      setPendingLevel(null);
+      setPendingOverrides(null);
     }
   }
 
@@ -88,7 +106,7 @@ export function TaskPage({ id }: { id: string }) {
   if (!detail) return <p>Loading…</p>;
 
   const { task, agentRuns, artifacts, feedback, events } = detail;
-  const level = pendingLevel ?? task.modelLevel;
+  const overrides = pendingOverrides ?? task.phaseModels;
   const artifactLabel = (artifactId: string | null) => artifacts.find((a) => a.id === artifactId)?.label;
 
   return (
@@ -133,7 +151,7 @@ export function TaskPage({ id }: { id: string }) {
         <aside>
           <FeedbackPanel status={task.status} context={task.context} artifacts={artifacts} selectedArtifactId={selected} onSubmit={sendFeedback} error={feedbackError} />
           <section className="models-panel">
-            <ModelPicker level={level} phaseModels={task.phaseModels} onChange={changeLevel} disabled={pendingLevel !== null || task.status === "done"} id="task-model-level" />
+            <ModelPicker defaults={defaults} overrides={overrides} onChange={changeModel} disabled={pendingOverrides !== null || task.status === "done"} idPrefix="task-model" />
             {modelsError && <p role="alert" className="error">{modelsError}</p>}
           </section>
           <section className="history">
@@ -151,7 +169,7 @@ export function TaskPage({ id }: { id: string }) {
                 .map((e) => (
                   <li key={`e${e.id}`} className="history__event" data-type={e.type}>
                     {e.type === "models_changed"
-                      ? `Models ${levelLabel((e.payload.from as { modelLevel?: unknown } | undefined)?.modelLevel)} → ${levelLabel((e.payload.to as { modelLevel?: unknown } | undefined)?.modelLevel)}`
+                      ? `Models: ${describeModelChange(e.payload.from, e.payload.to)}`
                       : `Moved ${String(e.payload.from).replaceAll("_", " ")} → ${String(e.payload.to).replaceAll("_", " ")}`}{" "}
                     <time dateTime={e.ts}>{e.ts.replace("T", " ")}</time>
                   </li>

@@ -1,6 +1,5 @@
 import type { TaskSummary } from "../../../shared/api";
 import { AWAITING_HUMAN } from "../../../shared/lifecycle";
-import { LEVEL_INFO } from "../../../shared/models";
 import { verifyAttrs } from "../../verify/core/contract";
 import { PipelineProgress } from "./PipelineProgress";
 import { StatusBadge } from "./StatusBadge";
@@ -26,7 +25,6 @@ export function TaskTable({ tasks }: TaskTableProps) {
               <th scope="col">Task</th>
               <th scope="col">Status</th>
               <th scope="col">Progress</th>
-              <th scope="col">Models</th>
               <th scope="col">Attempts</th>
               <th scope="col">Cost</th>
               <th scope="col">Screenshots</th>
@@ -46,11 +44,6 @@ export function TaskTable({ tasks }: TaskTableProps) {
                 </td>
                 <td>
                   <PipelineProgress status={t.status} compact />
-                </td>
-                <td>
-                  <span className="level-badge" data-level={t.modelLevel}>
-                    {LEVEL_INFO[t.modelLevel].label}
-                  </span>
                 </td>
                 <td className="task-table__attempts">{t.attempts}</td>
                 <td className="task-table__cost">{formatCost(t.costUsd)}</td>

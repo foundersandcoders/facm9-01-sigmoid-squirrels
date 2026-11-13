@@ -203,7 +203,7 @@ export class Orchestrator {
     opts: { phase?: Phase; kind?: string; browserUrl?: string; build?: (ctx: PhaseContext) => ClaudeCall } = {},
   ): Promise<ClaudeResult> {
     const phase = opts.phase ?? stage;
-    const model = modelFor(phase, task.modelLevel, task.phaseModels);
+    const model = modelFor(phase, await this.db.getDefaultModels(), task.phaseModels);
     const run = await this.db.startAgentRun(task.id, stage, opts.kind ?? "agent", model);
     const runDir = this.runDir(task, run.id);
     mkdirSync(runDir, { recursive: true });
@@ -506,7 +506,7 @@ export function factoryFooter(task: Task): string {
     `The software factory raised this pull request for task \`${task.id}\`${task.ticketKey ? ` (${task.ticketKey})` : ""}. The orchestrator compared lint, type errors and the changed tests with the merge base and found nothing new. It merges normal-risk changes once the checks are green.`,
     "",
     `- Risk: ${risk}`,
-    `- Models: ${task.modelLevel} level`,
+    ...(Object.keys(task.phaseModels).length ? [`- Model overrides: ${Object.entries(task.phaseModels).map(([p, m]) => `${p} ${m}`).join(", ")}`] : []),
     `- Estimated agent cost: $${task.costUsd.toFixed(2)}`,
     ...(c.noTestsReason ? [`- No new unit tests: ${c.noTestsReason}`] : []),
     ...(c.untested ?? []).map((u) => `- Not checked in the browser: ${u.criterion} (${u.reason})`),

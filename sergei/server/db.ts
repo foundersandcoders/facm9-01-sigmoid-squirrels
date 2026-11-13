@@ -22,7 +22,7 @@ import type {
   TestRun,
 } from "../shared/api";
 import type { Decision, TaskStatus } from "../shared/lifecycle";
-import { DEFAULT_MODEL_LEVEL, type ModelLevel, type PhaseModels } from "../shared/models";
+import { DEFAULT_PHASE_MODELS, PhaseModels, type Phase } from "../shared/models";
 import { artifactUrl } from "./report";
 
 export class DuplicateTicketError extends Error {
@@ -81,6 +81,10 @@ CREATE TABLE IF NOT EXISTS agent_runs (
   summary VARCHAR,
   started_at TIMESTAMP NOT NULL DEFAULT now(),
   ended_at TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS settings (
+  key VARCHAR PRIMARY KEY,
+  value JSON NOT NULL
 );
 CREATE TABLE IF NOT EXISTS leases (
   resource VARCHAR PRIMARY KEY,
@@ -203,12 +207,11 @@ export class FactoryDb {
   }
 
   async createTask(
-    input: { title: string; description: string; ticketKey?: string; modelLevel?: ModelLevel; phaseModels?: PhaseModels },
+    input: { title: string; description: string; ticketKey?: string; phaseModels?: PhaseModels },
     status: TaskStatus = "backlog",
     by = "human",
   ): Promise<Task> {
     const id = crypto.randomUUID();
-    const modelLevel = input.modelLevel ?? DEFAULT_MODEL_LEVEL;
     const ticketKey = input.ticketKey ?? null;
     await this.tx(async () => {
       if (ticketKey) {
@@ -216,10 +219,10 @@ export class FactoryDb {
         const [existing] = await this.all("SELECT id FROM tasks WHERE ticket_key = $1", [ticketKey]);
         if (existing) throw new DuplicateTicketError(ticketKey, String(existing.id));
       }
-      await this.exec("INSERT INTO tasks (id, title, description, status, ticket_key, model_level, phase_models) VALUES ($1, $2, $3, $4, $5, $6, $7)", [
-        id, input.title, input.description, status, ticketKey, modelLevel, JSON.stringify(input.phaseModels ?? {}),
+      await this.exec("INSERT INTO tasks (id, title, description, status, ticket_key, phase_models) VALUES ($1, $2, $3, $4, $5, $6)", [
+        id, input.title, input.description, status, ticketKey, JSON.stringify(input.phaseModels ?? {}),
       ]);
-      await this.event(id, "task_created", { title: input.title, status, ticketKey, modelLevel, by });
+      await this.event(id, "task_created", { title: input.title, status, ticketKey, phaseModels: input.phaseModels ?? {}, by });
     });
     const task = await this.getTask(id);
     if (!task) throw new Error(`task ${id} vanished after insert`);
@@ -228,7 +231,7 @@ export class FactoryDb {
 
   async listTasks(): Promise<TaskSummary[]> {
     const rows = await this.all(`
-      SELECT t.id, t.title, t.ticket_key, t.status, t.model_level, t.attempts, t.cost_usd, strftime(t.updated_at, '%Y-%m-%dT%H:%M:%S') AS updated_at,
+      SELECT t.id, t.title, t.ticket_key, t.status, t.attempts, t.cost_usd, strftime(t.updated_at, '%Y-%m-%dT%H:%M:%S') AS updated_at,
              (SELECT count(*) FROM artifacts a WHERE a.task_id = t.id AND a.kind = 'screenshot')::INTEGER AS screenshot_count
       FROM tasks t ORDER BY t.updated_at DESC, t.created_at DESC, t.id`);
     return rows.map(toSummary);
@@ -273,18 +276,30 @@ export class FactoryDb {
     return toArtifact(row!);
   }
 
-  /** Change which models run a task: its level, and per-phase overrides (`clear` drops overrides). */
-  async setModels(taskId: string, change: { modelLevel?: ModelLevel; phaseModels?: PhaseModels; clear?: string[] }, by = "human"): Promise<Task | null> {
+  /** Change a task's per-phase model overrides: `phaseModels` set, `clear` falls back to the factory default. */
+  async setModels(taskId: string, change: { phaseModels?: PhaseModels; clear?: Phase[] }, by = "human"): Promise<Task | null> {
     const task = await this.getTask(taskId);
     if (!task) return null;
-    const phaseModels: Record<string, string> = { ...task.phaseModels, ...change.phaseModels };
+    const phaseModels: PhaseModels = { ...task.phaseModels, ...change.phaseModels };
     for (const phase of change.clear ?? []) delete phaseModels[phase];
-    const modelLevel = change.modelLevel ?? task.modelLevel;
     await this.tx(async () => {
-      await this.exec("UPDATE tasks SET model_level = $1, phase_models = $2, updated_at = now() WHERE id = $3", [modelLevel, JSON.stringify(phaseModels), taskId]);
-      await this.event(taskId, "models_changed", { from: { modelLevel: task.modelLevel, phaseModels: task.phaseModels }, to: { modelLevel, phaseModels }, by });
+      await this.exec("UPDATE tasks SET phase_models = $1, updated_at = now() WHERE id = $2", [JSON.stringify(phaseModels), taskId]);
+      await this.event(taskId, "models_changed", { from: task.phaseModels, to: phaseModels, by });
     });
     return this.getTask(taskId);
+  }
+
+  /** The factory's default model per phase (saved; the shipped defaults fill any phase not saved). */
+  async getDefaultModels(): Promise<Record<Phase, string>> {
+    const [row] = await this.all("SELECT value FROM settings WHERE key = 'phase_models'");
+    const saved = PhaseModels.safeParse(parseJson(row?.value));
+    return { ...DEFAULT_PHASE_MODELS, ...(saved.success ? saved.data : {}) };
+  }
+
+  async setDefaultModels(change: PhaseModels): Promise<Record<Phase, string>> {
+    const next = { ...(await this.getDefaultModels()), ...change };
+    await this.exec("INSERT INTO settings (key, value) VALUES ('phase_models', $1) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [JSON.stringify(next)]);
+    return next;
   }
 
   /** Ids of tasks in these stages, longest-waiting first (full timestamp precision). */
@@ -523,7 +538,6 @@ function toSummary(r: Row): TaskSummary {
     title: String(r.title),
     ticketKey: r.ticket_key == null ? null : String(r.ticket_key),
     status: r.status as TaskStatus,
-    modelLevel: (r.model_level ?? DEFAULT_MODEL_LEVEL) as ModelLevel,
     attempts: Number(r.attempts ?? 0),
     costUsd: Number(r.cost_usd ?? 0),
     screenshotCount: Number(r.screenshot_count ?? 0),

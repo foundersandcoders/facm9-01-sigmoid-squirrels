@@ -4,7 +4,7 @@ import { NewTaskForm, type NewTaskFormProps } from "../../dashboard/components/N
 import { registerUnit } from "../core/registry";
 
 /** Records what the form submitted, so invariants can check it. */
-const created: Array<{ title: string; description?: string; ticketKey?: string; modelLevel?: string }> = [];
+const created: Array<{ title: string; description?: string; ticketKey?: string; phaseModels?: unknown }> = [];
 const record: NewTaskFormProps["onCreate"] = (input) => {
   created.push(input);
 };
@@ -32,13 +32,12 @@ registerUnit<NewTaskFormProps>({
       },
     },
     {
-      id: "fast-with-ticket",
-      description: "Choose Fast and give a ticket; both are sent with the task, then the form resets.",
+      id: "with-ticket",
+      description: "Give a ticket; it is sent trimmed with the task, then the form resets.",
       props: { onCreate: record },
       act: async (ctx) => {
         await ctx.type("#task-title", "Tidy spacing");
         await ctx.type("#task-ticket", "  #12  ");
-        await ctx.select("#task-model-level", "fast");
         await ctx.click("button[type=submit]");
       },
     },
@@ -90,21 +89,19 @@ registerUnit<NewTaskFormProps>({
       },
     },
     {
-      id: "level-and-ticket-sent-and-reset",
-      description: "The chosen level and the trimmed ticket are submitted, then the form resets to deep with no ticket",
-      onlyFixtures: ["fast-with-ticket"],
-      check: ({ root, contract }) => {
+      id: "ticket-sent-and-reset",
+      description: "The trimmed ticket is submitted with the task, then the ticket field clears",
+      onlyFixtures: ["with-ticket"],
+      check: ({ root }) => {
         const ticket = root.querySelector<HTMLInputElement>("#task-ticket")?.value;
-        const level = root.querySelector<HTMLSelectElement>("#task-model-level")?.value;
-        return (created.length === 1 && created[0]?.modelLevel === "fast" && created[0]?.ticketKey === "#12" && contract["model-level"] === "deep" && level === "deep" && ticket === "") ||
-          `created=${JSON.stringify(created)} now=${contract["model-level"]}/${level} ticket="${ticket}"`;
+        return (created.length === 1 && created[0]?.ticketKey === "#12" && ticket === "") || `created=${JSON.stringify(created)} ticket="${ticket}"`;
       },
     },
     {
-      id: "default-deep-no-ticket",
-      description: "Tasks default to the deep level and send no ticket key when none is given",
+      id: "no-ticket-no-overrides",
+      description: "No ticket key and no model overrides are sent when none are given (overrides are set on the task page)",
       onlyFixtures: ["submit", "whitespace-ticket"],
-      check: () => (created.length === 1 && created[0]?.modelLevel === "deep" && !("ticketKey" in (created[0] ?? {}))) || `created=${JSON.stringify(created)}`,
+      check: () => (created.length === 1 && !("ticketKey" in (created[0] ?? {})) && !("phaseModels" in (created[0] ?? {}))) || `created=${JSON.stringify(created)}`,
     },
     {
       id: "whitespace-not-submitted",

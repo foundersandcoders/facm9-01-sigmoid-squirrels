@@ -1,6 +1,6 @@
 /** HTTP API for the dashboard (and, later, the orchestrator). Pure: no filesystem or ports, so it's testable in-process. */
 import { Hono } from "hono";
-import { ArtifactInput, CreateTaskInput, FeedbackInput, SetModelsInput, StartRunInput, type RunDetail } from "../shared/api";
+import { ArtifactInput, CreateTaskInput, FeedbackInput, SetDefaultModelsInput, SetModelsInput, StartRunInput, type RunDetail } from "../shared/api";
 import { ACTOR_HEADER, ActorSchema, type Actor } from "../shared/actor";
 import type { RiskPolicy } from "../shared/risk";
 import { afterDecision, statusLabel } from "../shared/lifecycle";
@@ -46,7 +46,16 @@ export function createApp(db: FactoryDb, opts: { runner?: TestRunner; policy?: R
     return detail ? c.json(detail) : c.json({ error: "Task not found" }, 404);
   });
 
-  /** Which models run this task: its level and per-phase overrides (shared/models.ts). */
+  /** The factory's default model for each phase (shared/models.ts). */
+  app.get("/api/models", async (c) => c.json({ phaseModels: await db.getDefaultModels() }));
+
+  app.put("/api/models", async (c) => {
+    const parsed = SetDefaultModelsInput.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid input" }, 400);
+    return c.json({ phaseModels: await db.setDefaultModels(parsed.data.phaseModels) });
+  });
+
+  /** A task's per-phase model overrides. */
   app.put("/api/tasks/:id/models", async (c) => {
     const parsed = SetModelsInput.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid input" }, 400);

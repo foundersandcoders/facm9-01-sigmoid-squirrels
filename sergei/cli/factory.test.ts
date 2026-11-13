@@ -37,9 +37,9 @@ const json = async <T>(argv: string[], env?: Record<string, string>) => {
 
 describe("factory CLI", () => {
   it("adds a task and lists it, as JSON", async () => {
-    const add = await json<Task>(["add", "--title", "Build login", "--ticket", "#4", "--level", "fast", "--phase", "implementing=claude-opus-5-5"]);
+    const add = await json<Task>(["add", "--title", "Build login", "--ticket", "#4", "--phase", "implementing=claude-sonnet-5-5"]);
     expect(add.code).toBe(EXIT.ok);
-    expect(add.data).toMatchObject({ title: "Build login", status: "backlog", ticketKey: "#4", modelLevel: "fast", phaseModels: { implementing: "claude-opus-5-5" } });
+    expect(add.data).toMatchObject({ title: "Build login", status: "backlog", ticketKey: "#4", phaseModels: { implementing: "claude-sonnet-5-5" } });
 
     const list = await json<TaskSummary[]>(["list"]);
     expect(list.data.map((t) => t.id)).toEqual([add.data.id]);
@@ -48,7 +48,7 @@ describe("factory CLI", () => {
   it("prints a readable table without --json", async () => {
     await db.createTask({ title: "Readable", description: "" });
     const r = await cli(["list"]);
-    expect(r.out).toMatch(/^ID\s+STATUS\s+LEVEL\s+TRIES\s+COST\s+TICKET\s+TITLE/);
+    expect(r.out).toMatch(/^ID\s+STATUS\s+TRIES\s+COST\s+TICKET\s+TITLE/);
     expect(r.out).toContain("Readable");
   });
 
@@ -85,7 +85,7 @@ describe("factory CLI", () => {
   describe("exit codes", () => {
     it("2 for invalid input, before calling the API", async () => {
       expect((await cli(["add"])).code).toBe(EXIT.invalid);
-      expect((await cli(["add", "--title", "x", "--level", "yolo"])).code).toBe(EXIT.invalid);
+      expect((await cli(["add", "--title", "x", "--bogus-level", "yolo"])).code).toBe(EXIT.invalid);
       expect((await cli(["add", "--title", "x", "--phase", "cooking=claude-opus-5-5"])).code).toBe(EXIT.invalid);
       expect((await cli(["add", "--title", "x", "--phase", "implementing"])).code).toBe(EXIT.invalid);
       expect((await cli(["show"])).code).toBe(EXIT.invalid);
@@ -138,19 +138,28 @@ describe("factory CLI", () => {
     });
   });
 
-  it("shows and changes a task's models, recording the agent", async () => {
+  it("shows and changes a task's model per phase, recording the agent", async () => {
     const task = await db.createTask({ title: "x", description: "" });
-    const shown = await json<{ modelLevel: string; plan: Record<string, string> }>(["models", task.id]);
-    expect(shown.data.plan).toMatchObject({ scoping: "claude-fable-5-2", implementing: "claude-opus-5-5" });
+    const shown = await json<{ plan: Record<string, string> }>(["models", task.id]);
+    expect(shown.data.plan).toMatchObject({ scoping: "claude-fable-5-2", design: "claude-fable-5-2", reviewing: "claude-fable-5-2", decider: "claude-fable-5-2", implementing: "claude-opus-5-5" });
 
     const agent = { FACTORY_ACTOR: "agent:conductor" };
-    const changed = await json<{ modelLevel: string; plan: Record<string, string> }>(["models", task.id, "--level", "balanced", "--phase", "design=claude-fable-5-2"], agent);
-    expect(changed.data.modelLevel).toBe("balanced");
-    expect(changed.data.plan).toMatchObject({ scoping: "claude-opus-5-5", design: "claude-fable-5-2", implementing: "claude-sonnet-5-5" });
-    expect((await cli(["models", task.id, "--clear", "design"])).out).not.toContain("override");
+    const changed = await json<{ overrides: Record<string, string>; plan: Record<string, string> }>(["models", task.id, "--phase", "implementing=claude-sonnet-5-5"], agent);
+    expect(changed.data.overrides).toEqual({ implementing: "claude-sonnet-5-5" });
+    expect(changed.data.plan).toMatchObject({ scoping: "claude-fable-5-2", implementing: "claude-sonnet-5-5" });
+    expect((await cli(["models", task.id])).out).toContain("(task override)");
+    expect((await cli(["models", task.id, "--clear", "implementing"])).out).not.toContain("override");
 
     const detail = await json<TaskDetail>(["show", task.id]);
     expect(detail.data.events.find((e) => e.type === "models_changed")).toMatchObject({ payload: { by: "agent:conductor" } });
+  });
+
+  it("shows and changes the factory defaults", async () => {
+    const shown = await json<{ phaseModels: Record<string, string> }>(["defaults"]);
+    expect(shown.data.phaseModels).toMatchObject({ scoping: "claude-fable-5-2", test_writing: "claude-opus-5-5" });
+    const changed = await json<{ phaseModels: Record<string, string> }>(["defaults", "--phase", "pr=claude-sonnet-5-5"]);
+    expect(changed.data.phaseModels).toMatchObject({ pr: "claude-sonnet-5-5", scoping: "claude-fable-5-2" });
+    expect((await json<{ phaseModels: Record<string, string> }>(["defaults"])).data.phaseModels.pr).toBe("claude-sonnet-5-5");
   });
 
   it("status reports the loop and spend", async () => {

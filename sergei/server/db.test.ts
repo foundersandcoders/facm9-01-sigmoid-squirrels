@@ -63,12 +63,12 @@ describe("migrations", () => {
       inst.closeSync();
 
       const migrated = await FactoryDb.open(file);
-      expect(await migrated.getTask("old-1")).toMatchObject({ modelLevel: "deep", attempts: 0, costUsd: 0, context: {}, phaseModels: {} });
+      expect(await migrated.getTask("old-1")).toMatchObject({ attempts: 0, costUsd: 0, context: {}, phaseModels: {} });
       expect((await migrated.getTask("old-2"))?.status).toBe("pr");
-      expect((await migrated.setModels("old-1", { modelLevel: "fast" }))?.modelLevel).toBe("fast");
+      expect((await migrated.setModels("old-1", { phaseModels: { pr: "claude-sonnet-5-5" } }))?.phaseModels).toEqual({ pr: "claude-sonnet-5-5" });
       migrated.close();
       const again = await FactoryDb.open(file);
-      expect((await again.getTask("old-1"))?.modelLevel).toBe("fast");
+      expect((await again.getTask("old-1"))?.phaseModels).toEqual({ pr: "claude-sonnet-5-5" });
       again.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });

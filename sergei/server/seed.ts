@@ -6,7 +6,7 @@
 import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { TaskStatus } from "../shared/lifecycle";
-import { LEVEL_INFO, type ModelLevel } from "../shared/models";
+import { DEFAULT_PHASE_MODELS, MODELS, modelFor, type Phase, type PhaseModels } from "../shared/models";
 import { FactoryDb } from "./db";
 
 const dbPath = process.env.FACTORY_DB ?? "data/factory.duckdb";
@@ -24,11 +24,12 @@ async function run(
   taskId: string,
   stage: TaskStatus,
   kind: string,
-  level: ModelLevel | null,
+  /** The task's overrides for an agent run; null for a factory check (no model). */
+  overrides: PhaseModels | null,
   outcome: { status: "passed" | "failed" | "running"; costUsd?: number; turns?: number; summary?: string },
 ) {
-  const planning = stage === "scoping" || stage === "design" || kind === "decider";
-  const model = level ? (planning ? LEVEL_INFO[level].planning : LEVEL_INFO[level].building) : null;
+  const phase = (kind === "decider" ? "decider" : stage) as Phase;
+  const model = overrides ? modelFor(phase, DEFAULT_PHASE_MODELS, overrides) : null;
   const started = await db.startAgentRun(taskId, stage, kind, model);
   if (outcome.status === "running") return;
   await db.finishAgentRun(started.id, { status: outcome.status, costUsd: outcome.costUsd ?? 0, turns: outcome.turns ?? 0, summary: outcome.summary ?? null });
@@ -45,11 +46,11 @@ const shots = existsSync(shotsDir) ? readdirSync(shotsDir).filter((f) => f.endsW
 for (const file of shots) {
   await db.addArtifact(demo.id, { kind: "screenshot", path: `screenshots/${file}`, label: file.replace(/\.png$/, "") });
 }
-await run(demo.id, "scoping", "agent", "deep", { status: "passed", costUsd: 0.38, turns: 9, summary: "Wrote the solution doc with 2 acceptance criteria." });
-await run(demo.id, "design", "agent", "deep", { status: "passed", costUsd: 0.21, turns: 6, summary: "Planned 3 tasks and a browser check of the board." });
-await run(demo.id, "test_writing", "agent", "deep", { status: "passed", costUsd: 0.64, turns: 14, summary: "Added 2 failing tests; locked." });
+await run(demo.id, "scoping", "agent", {}, { status: "passed", costUsd: 0.38, turns: 9, summary: "Wrote the solution doc with 2 acceptance criteria." });
+await run(demo.id, "design", "agent", {}, { status: "passed", costUsd: 0.21, turns: 6, summary: "Planned 3 tasks and a browser check of the board." });
+await run(demo.id, "test_writing", "agent", {}, { status: "passed", costUsd: 0.64, turns: 14, summary: "Added 2 failing tests; locked." });
 for (let i = 1; i <= 3; i++) {
-  await run(demo.id, "implementing", "agent", "deep", { status: "passed", costUsd: 0.9, turns: 22, summary: `Attempt ${i}: changed TaskBoard.tsx.` });
+  await run(demo.id, "implementing", "agent", {}, { status: "passed", costUsd: 0.9, turns: 22, summary: `Attempt ${i}: changed TaskBoard.tsx.` });
   await run(demo.id, "implementing", "gate", null, { status: "failed", summary: "Locked test 'AC-2 empty board shows a hint' still fails." });
 }
 await db.updateTask(demo.id, {
@@ -68,15 +69,16 @@ await db.updateTask(demo.id, {
 // 2. Backlog.
 await db.createTask({ title: "Add a learnings page to the dashboard", description: "", ticketKey: "#2" }, "backlog", "seed");
 
-// 3. Implementing, mid-flight, on the fast level.
-const tidy = await db.createTask({ title: "Tidy dashboard spacing", description: "Small CSS-only change.", ticketKey: "#3", modelLevel: "fast" }, "implementing", "seed");
+// 3. Implementing, mid-flight, with the implementer overridden to Sonnet.
+const tidyModels: PhaseModels = { implementing: MODELS.sonnet };
+const tidy = await db.createTask({ title: "Tidy dashboard spacing", description: "Small CSS-only change.", ticketKey: "#3", phaseModels: tidyModels }, "implementing", "seed");
 await run(tidy.id, "backlog", "worktree", null, { status: "passed", summary: "Created worktree and branch factory/3-tidy-spacing." });
-await run(tidy.id, "scoping", "agent", "fast", { status: "passed", costUsd: 0.05, turns: 4, summary: "One acceptance criterion: consistent 16px gutters." });
-await run(tidy.id, "scoping", "decider", "fast", { status: "passed", costUsd: 0.01, turns: 1, summary: "Answered 1 question." });
-await run(tidy.id, "design", "agent", "fast", { status: "passed", costUsd: 0.03, turns: 3, summary: "One task; browser check of the home page." });
-await run(tidy.id, "test_writing", "agent", "fast", { status: "passed", costUsd: 0.04, turns: 5, summary: "Added a layout test." });
+await run(tidy.id, "scoping", "agent", tidyModels, { status: "passed", costUsd: 0.05, turns: 4, summary: "One acceptance criterion: consistent 16px gutters." });
+await run(tidy.id, "scoping", "decider", tidyModels, { status: "passed", costUsd: 0.01, turns: 1, summary: "Answered 1 question." });
+await run(tidy.id, "design", "agent", tidyModels, { status: "passed", costUsd: 0.03, turns: 3, summary: "One task; browser check of the home page." });
+await run(tidy.id, "test_writing", "agent", tidyModels, { status: "passed", costUsd: 0.04, turns: 5, summary: "Added a layout test." });
 await run(tidy.id, "test_writing", "red-check", null, { status: "passed", summary: "The new test fails as expected; locked." });
-await run(tidy.id, "implementing", "agent", "fast", { status: "running" });
+await run(tidy.id, "implementing", "agent", tidyModels, { status: "running" });
 await db.updateTask(tidy.id, {
   attempts: 1,
   branch: "factory/3-tidy-spacing",
@@ -88,9 +90,9 @@ await db.updateTask(tidy.id, {
 });
 
 // 4. Done, without a browser check.
-const readme = await db.createTask({ title: "Document the factory CLI", description: "README section for bin/factory.", ticketKey: "#4", modelLevel: "balanced" }, "done", "seed");
-await run(readme.id, "scoping", "agent", "balanced", { status: "passed", costUsd: 0.12, turns: 5, summary: "Docs-only change." });
-await run(readme.id, "implementing", "agent", "balanced", { status: "passed", costUsd: 0.31, turns: 11, summary: "Wrote the CLI section." });
+const readme = await db.createTask({ title: "Document the factory CLI", description: "README section for bin/factory.", ticketKey: "#4", }, "done", "seed");
+await run(readme.id, "scoping", "agent", {}, { status: "passed", costUsd: 0.12, turns: 5, summary: "Docs-only change." });
+await run(readme.id, "implementing", "agent", {}, { status: "passed", costUsd: 0.31, turns: 11, summary: "Wrote the CLI section." });
 await run(readme.id, "pr", "publish", null, { status: "passed", summary: "Opened PR #42." });
 await run(readme.id, "merging", "merge", null, { status: "passed", summary: "Merged PR #42." });
 await db.updateTask(readme.id, { attempts: 1, branch: "factory/4-cli-docs", prNumber: 42, context: { needsBrowser: false, risk: { level: "low", reasons: [] } } });

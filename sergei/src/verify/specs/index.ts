@@ -8,6 +8,7 @@ import "./PipelineOverview.verify";
 import "./RunTable.verify";
 import "./RunResults.verify";
 import "./ModelPicker.verify";
+import "./DefaultModelsEditor.verify";
 import "./AgentRunList.verify";
 import "./OrchestratorSwitch.verify";
 import "./TaskNotes.verify";
