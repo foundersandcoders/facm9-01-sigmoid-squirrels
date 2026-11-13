@@ -1,6 +1,6 @@
 # Autonomous operation: an orchestrator agent driving the factory through the CLI
 
-> Status: draft, 2026-11-13. Extends `BUILD-SPEC.md` (v2) and `PLAN.md`.
+> Status: draft, 2026-11-13. Extends `BUILD-SPEC.md` (v2) and `PLAN.md`. **The current contract for external agents is `docs/INTERFACE.md`.**
 > v2 says the factory never merges and a person reviews every PR. This document describes the **fully autonomous** mode we want instead, and the guardrails that replace the person.
 
 ## 1. Two kinds of orchestrator
@@ -120,6 +120,9 @@ Enforced by the API from the actor header. Prompt instructions alone are not eno
 | Change the policy, budgets, models or tool lists | yes (by PR) | no |
 
 ## 5. Merge policy (new stage: `merging`)
+
+> **Superseded (2026-11-13): the factory never merges.** It opens a draft PR, fixes failing CI, requested changes and conflicts itself, and marks the PR ready with a `risk:low|high` label when CI is green. An external merge agent merges. See `docs/INTERFACE.md` §4. The text below is the earlier design.
+
 
 **(Built: `merging` in `server/orchestrator.ts`, with checks 1, 4, 5 (green checks; restack comes with stacking) and 7. A high-risk PR escalates.)** After `pr`, a task goes to `merging`. It merges only when **all** of these hold for the PR head commit:
 

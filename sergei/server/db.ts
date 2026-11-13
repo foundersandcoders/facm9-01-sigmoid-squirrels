@@ -65,10 +65,11 @@ UPDATE tasks SET status = CASE status
   WHEN 'awaiting_scope_approval' THEN 'scoping'
   WHEN 'browser_verifying' THEN 'browser_check'
   WHEN 'awaiting_merge_approval' THEN 'pr'
-  WHEN 'merge_queue' THEN 'merging'
+  WHEN 'merge_queue' THEN 'awaiting_merge'
+  WHEN 'merging' THEN 'awaiting_merge'
   WHEN 'retro' THEN 'done'
   ELSE status END
-WHERE status IN ('awaiting_scope_approval', 'browser_verifying', 'awaiting_merge_approval', 'merge_queue', 'retro');
+WHERE status IN ('awaiting_scope_approval', 'browser_verifying', 'awaiting_merge_approval', 'merge_queue', 'retro', 'merging');
 CREATE TABLE IF NOT EXISTS agent_runs (
   id VARCHAR PRIMARY KEY,
   task_id VARCHAR NOT NULL,
@@ -333,6 +334,28 @@ export class FactoryDb {
     if (!halt) return void (await this.exec("DELETE FROM settings WHERE key = 'halt'"));
     const value = JSON.stringify({ ...halt, at: new Date().toISOString().slice(0, 19) });
     await this.exec("INSERT INTO settings (key, value) VALUES ('halt', $1) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [value]);
+  }
+
+  /**
+   * The event feed for external agents: every event after `since` (an event id), oldest first, with the task's
+   * ticket and current status. The last id is the cursor for the next call.
+   */
+  async eventsSince(since: number, limit = 200, types?: string[]): Promise<Array<{ id: number; taskId: string | null; ticketKey: string | null; status: string | null; type: string; payload: Record<string, unknown>; ts: string }>> {
+    const filter = types?.length ? `AND e.type IN (${types.map((_, i) => `$${i + 2}`).join(", ")})` : "";
+    const rows = await this.all(
+      `SELECT e.id::INTEGER AS id, e.task_id, t.ticket_key, t.status, e.type, e.payload, strftime(e.ts, '%Y-%m-%dT%H:%M:%S') AS ts
+       FROM events e LEFT JOIN tasks t ON t.id = e.task_id WHERE e.id > $1 ${filter} ORDER BY e.id LIMIT ${Math.min(1000, Math.max(1, Math.floor(limit)))}`,
+      [since, ...(types ?? [])],
+    );
+    return rows.map((r) => ({
+      id: Number(r.id),
+      taskId: r.task_id == null ? null : String(r.task_id),
+      ticketKey: r.ticket_key == null ? null : String(r.ticket_key),
+      status: r.status == null ? null : String(r.status),
+      type: String(r.type),
+      payload: parseJson(r.payload),
+      ts: String(r.ts),
+    }));
   }
 
   /** A message for a person (AUTONOMOUS-OPERATION §3: factory notify). Stored as an event; `taskId` null for the factory. */

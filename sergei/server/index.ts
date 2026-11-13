@@ -46,14 +46,17 @@ if (config.enabled && policy) {
     artifactRoot: config.orchestrator.artifactRoot,
     dryRun: process.env.FACTORY_DRY_RUN_PLAN === "1",
   });
-  // Intake issues are picked up while the loop runs (specs/factory-planning.md).
+  // Optional reference agents, off by default: an external PM / orchestrator drives the factory through the CLI
+  // (docs/INTERFACE.md). FACTORY_INTAKE_POLL_MS turns on intake polling, FACTORY_CONDUCTOR_MS the built-in conductor.
   const intake = planner;
   const loop = orchestrator;
-  setInterval(() => {
-    if (loop.running) intake.pollIntake().catch((error: unknown) => console.error("[factory] intake poll failed:", error));
-  }, Number(process.env.FACTORY_INTAKE_POLL_MS ?? 120_000)).unref();
-  // The conductor runs on a schedule while the loop runs (AUTONOMOUS-OPERATION §7). FACTORY_CONDUCTOR_MS=0 turns it off.
-  const conductorMs = Number(process.env.FACTORY_CONDUCTOR_MS ?? 600_000);
+  const intakeMs = Number(process.env.FACTORY_INTAKE_POLL_MS ?? 0);
+  if (intakeMs > 0) {
+    setInterval(() => {
+      if (loop.running) intake.pollIntake().catch((error: unknown) => console.error("[factory] intake poll failed:", error));
+    }, intakeMs).unref();
+  }
+  const conductorMs = Number(process.env.FACTORY_CONDUCTOR_MS ?? 0);
   if (conductorMs > 0) {
     const conductor = new Conductor(db, effects, { cwd: process.cwd(), artifactRoot: config.orchestrator.artifactRoot, apiUrl: `http://127.0.0.1:${port}` });
     setInterval(() => {
@@ -69,7 +72,7 @@ if (config.enabled && policy) {
   }
   if (config.autostart) orchestrator.start();
   console.log(
-    `orchestrator ${orchestrator.running ? "running" : "paused"}: base ${config.effects.remote}/${config.effects.base}, project ${config.effects.projectDir || "."}, home ${config.effects.home}${config.orchestrator.dryRunMerge ? ", merge dry run" : ""}`,
+    `orchestrator ${orchestrator.running ? "running" : "paused"}: base ${config.effects.remote}/${config.effects.base}, project ${config.effects.projectDir || "."}, home ${config.effects.home}`,
   );
 } else if (config.enabled) {
   console.log("orchestrator off: no risk policy loaded (FACTORY_POLICY)");

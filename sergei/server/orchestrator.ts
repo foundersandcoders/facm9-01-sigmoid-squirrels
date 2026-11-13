@@ -37,7 +37,18 @@ export interface EnvController {
   logTail(logPath: string): string;
 }
 
-export type PrChecks = { state: "pass" | "fail" | "pending"; headSha: string; failures: string[] };
+/** What the factory reads from an open pull request (AUTONOMOUS-OPERATION §5). */
+export type PrStatus = {
+  state: "OPEN" | "MERGED" | "CLOSED";
+  isDraft: boolean;
+  headSha: string;
+  checks: "pass" | "fail" | "pending";
+  failures: string[];
+  /** The branch conflicts with the base branch. */
+  conflicting: boolean;
+  /** Reviews asking for changes, with when they were submitted. */
+  changesRequested: Array<{ at: string; by: string; body: string }>;
+};
 
 export interface Effects {
   claude(call: ClaudeCall, options: { cwd: string; runDir: string; env?: Record<string, string> }): Promise<ClaudeResult>;
@@ -50,12 +61,18 @@ export interface Effects {
   /** Type check new test files, allowing "not yet implemented" errors (v2 §4.6). */
   typecheckTests(worktree: string, files: string[]): Promise<GateResult>;
   runTests(worktree: string, files: string[]): Promise<{ ok: boolean; output: string }>;
-  commitAndPush(worktree: string, branch: string, message: string): Promise<void>;
+  /** `force`: the branch was moved onto the base, so it replaces the remote with --force-with-lease (v2 §9). */
+  commitAndPush(worktree: string, branch: string, message: string, force?: boolean): Promise<void>;
+  /**
+   * Move the task's own change onto the latest base branch as one patch (v2 §9: one conflict step, not one per
+   * commit). Conflicts are left as markers in the listed files.
+   */
+  syncWithBase(worktree: string): Promise<{ upToDate: boolean; conflicts: string[] }>;
   createPr(worktree: string, branch: string, title: string, body: string): Promise<number>;
   updatePrBody(worktree: string, pr: number, body: string): Promise<void>;
-  prChecks(worktree: string, pr: number): Promise<PrChecks>;
-  /** Squash-merge, refusing if the head moved past `headSha`. */
-  mergePr(worktree: string, pr: number, headSha: string): Promise<void>;
+  prStatus(worktree: string, pr: number): Promise<PrStatus>;
+  /** Mark the PR ready for review (CI green) with these labels, or back to draft while the factory works on it. */
+  setReady(worktree: string, pr: number, ready: boolean, labels: string[]): Promise<void>;
   env: EnvController;
 }
 
@@ -70,10 +87,6 @@ export interface OrchestratorConfig {
   browserMcp?: Record<string, unknown> | undefined;
   /** The branch PRs target, named in the review and PR prompts (default "main"). */
   baseBranch?: string;
-  /** Time a PR stays open before the factory merges it, so a person watching can stop it. */
-  mergeCooloffMs: number;
-  /** Stop at the merge and escalate instead (FACTORY_DRY_RUN_MERGE). */
-  dryRunMerge: boolean;
   tickMs: number;
   now?: () => Date;
 }
@@ -139,7 +152,7 @@ export class Orchestrator {
       if (!task || !FACTORY_STAGES.has(task.status)) return;
       if (task.status === "backlog") return await this.setUp(task);
       if (task.status === "browser_check") return await this.browserCheck(task);
-      if (task.status === "merging") return await this.merge(task);
+      if (task.status === "awaiting_merge") return await this.watchPr(task);
       if (AGENT_STAGES.has(task.status)) return await this.agentStage(task, task.status as AgentStage);
     } catch (error) {
       const task = await this.db.getTask(taskId);
@@ -454,15 +467,26 @@ export class Orchestrator {
     const run = await this.db.startAgentRun(task.id, "pr", "publish");
     try {
       const message = `${title}\n\nRaised by the software factory (task ${task.id}).\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n`;
-      await this.effects.commitAndPush(worktree, branch, message);
+      await this.effects.commitAndPush(worktree, branch, message, Boolean(task.context.forcePush));
       let pr = task.prNumber;
-      if (pr) await this.effects.updatePrBody(worktree, pr, body);
-      else pr = await this.effects.createPr(worktree, branch, title, body);
+      if (pr) {
+        // Back to draft while the change is not green again, so the merge agent does not merge it mid-fix.
+        await this.effects.setReady(worktree, pr, false, []);
+        await this.effects.updatePrBody(worktree, pr, body);
+      } else pr = await this.effects.createPr(worktree, branch, title, body);
       await this.db.updateTask(task.id, {
         prNumber: pr,
         // The first PR starts a fresh retry budget; later rounds (failed checks) share it, so they cannot loop forever.
         ...(task.prNumber ? {} : { attempts: 0 }),
-        context: { prTitle: task.context.prTitle ?? title, prBody: agentBody, prOpenedAt: task.context.prOpenedAt ?? this.now().toISOString(), feedback: [] },
+        context: {
+          prTitle: task.context.prTitle ?? title,
+          prBody: agentBody,
+          prOpenedAt: task.context.prOpenedAt ?? this.now().toISOString(),
+          lastPushAt: this.now().toISOString(),
+          readyAt: undefined,
+          forcePush: undefined,
+          feedback: [],
+        },
       });
       await this.db.finishAgentRun(run.id, { status: "passed", summary: `PR #${pr}` });
     } catch (error) {
@@ -472,33 +496,92 @@ export class Orchestrator {
     return this.move(task, afterSuccess("pr"));
   }
 
-  /** The merge policy (AUTONOMOUS-OPERATION §5): normal risk, green checks, the cool-off passed. */
-  private async merge(task: Task): Promise<void> {
+  /**
+   * Watch the PR until someone else merges it (AUTONOMOUS-OPERATION §5). The factory never merges. It sends
+   * failing checks and requested changes back to implement, marks the PR ready with its risk label once CI is
+   * green, and moves to done when the PR is merged.
+   */
+  private async watchPr(task: Task): Promise<void> {
     const worktree = task.worktree!;
     const pr = task.prNumber;
-    if (!pr) return this.escalate(task, "The task reached the merge with no pull request.");
-    const risk = classifyRisk(await this.effects.diff(worktree), this.config.policy, { lockedFiles: task.context.lockedFiles ?? [] });
-    await this.db.updateTask(task.id, { context: { risk } });
-    if (risk.level === "high") {
-      return this.escalate(task, `High risk, so a person must merge PR #${pr}: ${risk.reasons.join("; ")}`);
+    if (!pr) return this.escalate(task, "The task reached the merge stage with no pull request.");
+    const status = await this.effects.prStatus(worktree, pr);
+    if (status.state === "MERGED") {
+      await this.db.recordEvent(task.id, "pr_merged", { pr, headSha: status.headSha });
+      return this.move(task, afterSuccess("awaiting_merge"));
     }
-    const opened = Date.parse(task.context.prOpenedAt ?? "") || 0;
-    if (this.now().getTime() - opened < this.config.mergeCooloffMs) return this.wait(task);
-    const checks = await this.effects.prChecks(worktree, pr);
-    if (checks.state === "pending") return this.wait(task);
-    if (checks.state === "fail") {
-      return this.fail(task, "merging", `Checks failed on PR #${pr}`, checks.failures.map((f) => `A check failed on the pull request: ${f}`));
+    if (status.state === "CLOSED") return this.escalate(task, `PR #${pr} was closed without a merge.`);
+
+    // A conflict with the base (seen here, or asked for with `factory sync`): move the change onto the base.
+    if (status.conflicting || task.context.syncRequested) return this.sync(task, pr);
+
+    const since = Date.parse(task.context.lastPushAt ?? "") || 0;
+    const requests = status.changesRequested.filter((r) => Date.parse(r.at) > since);
+    if (requests.length > 0) {
+      // A review round: the reviewer may need a test changed, so the lock is lifted (v2 §4.6 d).
+      await this.db.updateTask(task.id, { context: { lockedFiles: [], readyAt: undefined } });
+      return this.fail(
+        task,
+        "awaiting_merge",
+        `Changes were requested on PR #${pr}`,
+        requests.map((r) => `${r.by} asked for changes on the pull request: ${r.body}`),
+      );
     }
-    if (this.config.dryRunMerge) return this.escalate(task, `Dry run: PR #${pr} is ready to merge (normal risk, checks green). Merge it on GitHub, then approve.`);
-    const run = await this.db.startAgentRun(task.id, "merging", "merge");
+    if (status.checks === "fail") {
+      return this.fail(task, "awaiting_merge", `Checks failed on PR #${pr}`, status.failures.map((f) => `A check failed on the pull request: ${f}`));
+    }
+    if (status.checks === "pending") return this.wait(task);
+    if (status.isDraft || !task.context.readyAt) {
+      const risk = task.context.risk?.level === "high" ? "high" : "low";
+      await this.effects.setReady(worktree, pr, true, ["factory", `risk:${risk}`]);
+      await this.db.updateTask(task.id, { context: { readyAt: this.now().toISOString() } });
+      await this.db.recordEvent(task.id, "pr_ready", { pr, headSha: status.headSha, risk });
+      return;
+    }
+    return this.wait(task);
+  }
+
+  /**
+   * Conflict resolution (v2 §9). The change is re-applied onto the latest base. Clean: run the gate here and
+   * push (force, with lease). Conflicts: implement resolves the markers, and the whole pipeline runs again.
+   */
+  private async sync(task: Task, pr: number): Promise<void> {
+    const worktree = task.worktree!;
+    const run = await this.db.startAgentRun(task.id, "awaiting_merge", "sync");
+    let result: { upToDate: boolean; conflicts: string[] };
     try {
-      await this.effects.mergePr(worktree, pr, checks.headSha);
-      await this.db.finishAgentRun(run.id, { status: "passed", summary: `Merged PR #${pr} at ${checks.headSha}` });
+      result = await this.effects.syncWithBase(worktree);
     } catch (error) {
       await this.db.finishAgentRun(run.id, { status: "error", summary: (error as Error).message.slice(0, 500) });
       throw error;
     }
-    return this.move(task, afterSuccess("merging"));
+    await this.db.finishAgentRun(run.id, {
+      status: result.conflicts.length ? "failed" : "passed",
+      output: result,
+      summary: result.upToDate ? "Already on the latest base" : result.conflicts.length ? `Conflicts in ${result.conflicts.join(", ")}` : "Moved onto the latest base, no conflicts",
+    });
+    await this.db.recordEvent(task.id, "synced_with_base", { pr, ...result });
+    await this.db.updateTask(task.id, { context: { syncRequested: undefined, readyAt: undefined, forcePush: !result.upToDate } });
+    if (result.conflicts.length) {
+      await this.effects.setReady(worktree, pr, false, []);
+      await this.db.updateTask(task.id, {
+        attempts: 0,
+        context: {
+          feedback: [
+            `The base branch moved and this change now conflicts with it. Resolve the conflict markers in these files, keeping both sides' intent: ${result.conflicts.join(", ")}.`,
+          ],
+        },
+      });
+      return this.move(task, "implementing");
+    }
+    if (result.upToDate) return;
+    const gate = await this.effects.gate(worktree, await this.effects.diff(worktree));
+    if (!gate.ok) {
+      return this.fail(task, "awaiting_merge", `The gate failed after moving onto the base: ${gate.steps.filter((s) => !s.ok).map((s) => s.name).join(", ")}`, failedSteps(gate, "after the move onto the latest base"));
+    }
+    await this.effects.commitAndPush(worktree, task.branch!, `Move onto the latest base\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n`, true);
+    await this.effects.setReady(worktree, pr, false, []);
+    await this.db.updateTask(task.id, { context: { forcePush: undefined, lastPushAt: this.now().toISOString() } });
   }
 }
 
@@ -508,7 +591,7 @@ export function factoryFooter(task: Task): string {
   return [
     "## Software factory",
     "",
-    `The software factory raised this pull request for task \`${task.id}\`${task.ticketKey ? ` (${task.ticketKey})` : ""}. The orchestrator compared lint, type errors and the changed tests with the merge base and found nothing new. It merges normal-risk changes once the checks are green.`,
+    `The software factory raised this pull request for task \`${task.id}\`${task.ticketKey ? ` (${task.ticketKey})` : ""}. The orchestrator compared lint, type errors and the changed tests with the merge base and found nothing new. It marks the PR ready for review, labelled \`risk:low\` or \`risk:high\`, once CI is green; it never merges.`,
     "",
     `- Risk: ${risk}`,
     ...(Object.keys(task.phaseModels).length ? [`- Model overrides: ${Object.entries(task.phaseModels).map(([p, m]) => `${p} ${m}`).join(", ")}`] : []),

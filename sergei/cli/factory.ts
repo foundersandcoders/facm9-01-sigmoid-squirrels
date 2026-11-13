@@ -59,6 +59,8 @@ type Flags = {
   reason?: string;
   message?: string;
   task?: string;
+  since?: string;
+  types?: string;
   status?: string;
 };
 
@@ -301,6 +303,22 @@ export const COMMANDS: Record<string, Command> = {
       return { data: created, text };
     },
   },
+  events: {
+    usage: "events [--since <cursor>] [--types a,b]",
+    summary: "Events after a cursor, oldest first; the output's cursor is the --since for the next call",
+    args: 0,
+    run: async ({ api, flags }) => {
+      const since = flags.since ?? "0";
+      if (!/^\d+$/.test(since)) throw usageError("--since takes an event id (the last cursor)");
+      const query = `since=${since}${flags.types ? `&types=${enc(flags.types)}` : ""}`;
+      const res = await api<{ events: Array<{ id: number; ts: string; ticketKey: string | null; taskId: string | null; type: string; payload: Record<string, unknown> }>; cursor: number }>("GET", `/api/events?${query}`);
+      const text = [
+        ...res.events.map((e) => `${e.id}  ${e.ts}  ${e.ticketKey ?? e.taskId ?? "-"}  ${e.type}  ${JSON.stringify(e.payload)}`),
+        `cursor ${res.cursor}`,
+      ].join("\n");
+      return { data: res, text };
+    },
+  },
   halt: {
     usage: "halt --reason <text>",
     summary: "Kill switch: stop the loop and the conductor (only a person can resume)",
@@ -335,6 +353,15 @@ export const COMMANDS: Record<string, Command> = {
     run: async ({ api }) => {
       const list = await api<Array<{ ts: string; by: string; taskId: string | null; message: string }>>("GET", "/api/notifications");
       return { data: list, text: list.length ? list.map((n) => `${n.ts}  ${n.by}${n.taskId ? `  task ${n.taskId}` : ""}  ${n.message}`).join("\n") : "No notifications." };
+    },
+  },
+  sync: {
+    usage: "sync <task>",
+    summary: "Ask the factory to move a PR's change onto the latest base and resolve conflicts (for a merge agent)",
+    args: 1,
+    run: async ({ api, args }) => {
+      const res = await api<{ ok: boolean }>("POST", `/api/tasks/${enc(args[0]!)}/sync`);
+      return { data: res, text: "sync requested; the factory moves the change onto the base on its next step" };
     },
   },
   step: {
@@ -449,6 +476,8 @@ function parse(argv: string[]): { positionals: string[]; flags: Flags } {
         reason: { type: "string" },
         message: { type: "string" },
         task: { type: "string" },
+        since: { type: "string" },
+        types: { type: "string" },
         status: { type: "string" },
       },
     });

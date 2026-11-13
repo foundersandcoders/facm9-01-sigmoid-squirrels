@@ -9,7 +9,7 @@ import { MODELS } from "../shared/models";
 import type { FileChange, RiskPolicy } from "../shared/risk";
 import type { ClaudeCall, ClaudeResult } from "./claude";
 import { FactoryDb } from "./db";
-import { Orchestrator, type Effects, type GateResult, type OrchestratorConfig, type PrChecks } from "./orchestrator";
+import { Orchestrator, type Effects, type GateResult, type OrchestratorConfig, type PrStatus } from "./orchestrator";
 
 const policy: RiskPolicy = { alwaysHuman: [{ pattern: "factory.policy.json", reason: "Changes the policy" }], maxChangedFiles: 20, maxChangedLines: 400 };
 
@@ -25,14 +25,19 @@ class Fakes implements Effects {
   gates: GateResult[] = [];
   testTypes: GateResult = { ok: true, steps: [] };
   testsPassBeforeChange = false;
-  checks: PrChecks = { state: "pass", headSha: "abc123", failures: [] };
+  /** The PR as GitHub reports it. By default CI passes and the merge agent merges once the PR is ready. */
+  pr: PrStatus = { state: "OPEN", isDraft: true, headSha: "abc123", checks: "pass", failures: [], changesRequested: [], conflicting: false };
+  syncResult = { upToDate: false, conflicts: [] as string[] };
+  syncs = 0;
+  forced: boolean[] = [];
+  mergeWhenReady = true;
+  ready: Array<{ pr: number; ready: boolean; labels: string[] }> = [];
   envStarts = true;
   envAlreadyUp = false;
   envUp = false;
   envStopped: number[] = [];
   pushes = 0;
   prBodies: string[] = [];
-  merged: Array<{ pr: number; sha: string }> = [];
 
   script(phase: Phase, ...outs: Out[]): this {
     this.scripts.set(phase, [...(this.scripts.get(phase) ?? []), ...outs]);
@@ -65,8 +70,14 @@ class Fakes implements Effects {
   async runTests() {
     return { ok: this.testsPassBeforeChange, output: this.testsPassBeforeChange ? "1 passed" : "1 failed: thing is not a function" };
   }
-  async commitAndPush() {
+  async commitAndPush(_w: string, _b: string, _m: string, force?: boolean) {
     this.pushes++;
+    this.forced.push(Boolean(force));
+  }
+  async syncWithBase() {
+    this.syncs++;
+    this.pr.conflicting = false;
+    return this.syncResult;
   }
   async createPr(_w: string, _b: string, _t: string, body: string) {
     this.prBodies.push(body);
@@ -75,11 +86,14 @@ class Fakes implements Effects {
   async updatePrBody(_w: string, _pr: number, body: string) {
     this.prBodies.push(body);
   }
-  async prChecks() {
-    return this.checks;
+  async prStatus(): Promise<PrStatus> {
+    return { ...this.pr };
   }
-  async mergePr(_w: string, pr: number, sha: string) {
-    this.merged.push({ pr, sha });
+  async setReady(_w: string, pr: number, ready: boolean, labels: string[]) {
+    this.ready.push({ pr, ready, labels });
+    this.pr.isDraft = !ready;
+    // The merge agent (outside the factory) merges a ready PR.
+    if (ready && this.mergeWhenReady) this.pr.state = "MERGED";
   }
   env = {
     start: () => {
@@ -128,8 +142,6 @@ function make(overrides: Partial<OrchestratorConfig> = {}) {
     guardScript: "/factory/server/guard.mjs",
     envStartTimeoutMs: 50,
     browserBaseUrl: "http://127.0.0.1:4321",
-    mergeCooloffMs: 0,
-    dryRunMerge: false,
     tickMs: 1000,
     now: () => new Date(clock),
     ...overrides,
@@ -177,11 +189,11 @@ describe("happy path", () => {
     const task = await newTask({ ticketKey: "#7", title: "#7" });
     const stages = await drive(task.id);
 
-    expect(stages).toEqual(["backlog", "scoping", "design", "test_writing", "implementing", "reviewing", "browser_check", "pr", "merging", "done"]);
+    expect(stages).toEqual(["backlog", "scoping", "design", "test_writing", "implementing", "reviewing", "browser_check", "pr", "awaiting_merge", "awaiting_merge", "done"]);
     const done = await get(task.id);
     expect(done).toMatchObject({ title: "Real title", prNumber: 42, branch: expect.stringMatching(/^factory\//) });
     expect(done.context).toMatchObject({ lockedFiles: ["src/thing.test.ts"], risk: { level: "low" }, followUps: ["Paginate later"] });
-    expect(fakes.merged).toEqual([{ pr: 42, sha: "abc123" }]);
+    expect(fakes.ready).toEqual([{ pr: 42, ready: true, labels: ["factory", "risk:low"] }]);
     expect(fakes.envStopped).toEqual([4242]);
     expect(await db.getLease("env")).toBeNull();
   });
@@ -193,7 +205,7 @@ describe("happy path", () => {
     expect(runs.filter((r) => r.kind === "agent").map((r) => r.stage).sort()).toEqual(
       ["browser_check", "design", "implementing", "pr", "reviewing", "scoping", "test_writing"].sort(),
     );
-    expect(runs.map((r) => r.kind)).toEqual(expect.arrayContaining(["worktree", "red-check", "gate", "publish", "merge"]));
+    expect(runs.map((r) => r.kind)).toEqual(expect.arrayContaining(["worktree", "red-check", "gate", "publish"]));
     expect((await get(task.id)).costUsd).toBeCloseTo(7 * 0.25);
   });
 
@@ -418,54 +430,111 @@ describe("browser check", () => {
   });
 });
 
-describe("merge policy", () => {
-  it("never merges a high-risk change: a person must", async () => {
+describe("after the PR: the factory never merges", () => {
+  it("marks the PR ready with its risk label once CI is green, then waits for the merge agent", async () => {
+    fakes.mergeWhenReady = false;
+    const task = await newTask();
+    expect((await drive(task.id)).at(-1)).toBe("awaiting_merge");
+    expect(fakes.ready).toEqual([{ pr: 42, ready: true, labels: ["factory", "risk:low"] }]);
+    expect((await db.getTaskDetail(task.id))!.events.map((e) => e.type)).toContain("pr_ready");
+    // Still open: nothing more to do. Merged by the merge agent: done.
+    expect((await drive(task.id)).at(-1)).toBe("awaiting_merge");
+    fakes.pr.state = "MERGED";
+    expect((await drive(task.id)).at(-1)).toBe("done");
+  });
+
+  it("labels a high-risk change for the merge agent instead of stopping", async () => {
+    fakes.mergeWhenReady = false;
     fakes.changes = [{ path: "factory.policy.json", status: "modified", added: 1, removed: 1 }];
     const task = await newTask();
-    expect((await drive(task.id)).at(-1)).toBe("escalated");
-    expect((await get(task.id)).context.escalation).toMatch(/High risk, so a person must merge PR #42: Changes the policy/);
-    expect(fakes.merged).toEqual([]);
+    expect((await drive(task.id)).at(-1)).toBe("awaiting_merge");
+    expect(fakes.ready[0]!.labels).toEqual(["factory", "risk:high"]);
+    expect(fakes.prBodies[0]).toContain("Changes the policy");
   });
 
-  it("waits for pending checks and for the cool-off", async () => {
-    make({ mergeCooloffMs: 10 * 60_000 });
+  it("waits while CI is pending", async () => {
+    fakes.pr.checks = "pending";
     const task = await newTask();
-    expect((await drive(task.id)).at(-1)).toBe("merging");
-    clock += 11 * 60_000;
-    fakes.checks = { state: "pending", headSha: "abc123", failures: [] };
-    expect((await drive(task.id)).at(-1)).toBe("merging");
-    fakes.checks = { state: "pass", headSha: "def456", failures: [] };
+    expect((await drive(task.id)).at(-1)).toBe("awaiting_merge");
+    expect(fakes.ready).toEqual([]);
+    fakes.pr.checks = "pass";
     expect((await drive(task.id)).at(-1)).toBe("done");
-    expect(fakes.merged).toEqual([{ pr: 42, sha: "def456" }]);
   });
 
-  it("sends failed checks back to implement, and the next push updates the same PR", async () => {
-    const results: PrChecks[] = [{ state: "fail", headSha: "abc123", failures: ["ci / unit tests"] }];
-    const pass: PrChecks = { state: "pass", headSha: "abc124", failures: [] };
-    fakes.prChecks = async () => results.shift() ?? pass;
+  it("sends failing checks back to implement, turns the PR back to draft, and pushes to the same PR", async () => {
+    let calls = 0;
+    const status = fakes.prStatus.bind(fakes);
+    fakes.prStatus = async () => ({ ...(await status()), ...(calls++ === 0 ? { checks: "fail" as const, failures: ["ci / unit tests"] } : {}) });
     const task = await newTask();
     const stages = await drive(task.id);
-    expect(stages.filter((s) => s === "merging")).toHaveLength(2);
+    // Checks fail once (back to implement), then pass: marked ready, then merged.
+    expect(stages.filter((s) => s === "awaiting_merge")).toHaveLength(3);
     expect(stages.at(-1)).toBe("done");
     expect(fakes.calls.filter((c) => c.phase === "implement")[1]!.prompt).toContain("ci / unit tests");
+    expect(fakes.ready[0]).toMatchObject({ ready: false });
     expect(fakes.pushes).toBe(2);
     expect(fakes.prBodies).toHaveLength(2);
-    expect(fakes.merged).toEqual([{ pr: 42, sha: "abc124" }]);
+  });
+
+  it("treats changes requested on the PR as a review round and unlocks the tests", async () => {
+    fakes.mergeWhenReady = false;
+    const task = await newTask();
+    expect((await drive(task.id)).at(-1)).toBe("awaiting_merge");
+    clock += 60_000;
+    fakes.pr.changesRequested = [{ at: new Date(clock).toISOString(), by: "merge-agent", body: "Rename the helper" }];
+    const stages = await drive(task.id);
+    expect(stages[1]).toBe("implementing");
+    expect(fakes.calls.filter((c) => c.phase === "implement").at(-1)!.prompt).toContain("merge-agent asked for changes on the pull request: Rename the helper");
+    // The same review is not handled twice once the factory has pushed again.
+    expect(stages.at(-1)).toBe("awaiting_merge");
+    expect((await get(task.id)).context.lockedFiles).toEqual([]);
   });
 
   it("escalates when the checks keep failing: later rounds share the retry budget", async () => {
-    fakes.checks = { state: "fail", headSha: "abc123", failures: ["ci / unit tests"] };
+    fakes.pr.checks = "fail";
+    fakes.pr.failures = ["ci / unit tests"];
     const task = await newTask();
     expect((await drive(task.id, 60)).at(-1)).toBe("escalated");
     expect(fakes.pushes).toBe(3);
   });
 
-  it("stops before merging in dry run", async () => {
-    make({ dryRunMerge: true });
+  it("resolves a conflict with the base: implement fixes the markers, the pipeline runs again, the push is forced", async () => {
+    fakes.mergeWhenReady = false;
     const task = await newTask();
+    expect((await drive(task.id)).at(-1)).toBe("awaiting_merge");
+    fakes.pr.conflicting = true;
+    fakes.syncResult = { upToDate: false, conflicts: ["src/thing.ts"] };
+    const stages = await drive(task.id);
+    expect(stages.slice(0, 3)).toEqual(["awaiting_merge", "implementing", "reviewing"]);
+    expect(stages.at(-1)).toBe("awaiting_merge");
+    expect(fakes.calls.filter((c) => c.phase === "implement").at(-1)!.prompt).toContain("Resolve the conflict markers in these files, keeping both sides' intent: src/thing.ts");
+    expect(fakes.forced).toEqual([false, true]);
+    expect((await db.listAgentRuns(task.id)).find((r) => r.kind === "sync")).toMatchObject({ status: "failed", summary: "Conflicts in src/thing.ts" });
+  });
+
+  it("moves a clean change onto the base itself: gate, forced push, back to draft until CI is green", async () => {
+    fakes.mergeWhenReady = false;
+    const task = await newTask();
+    await drive(task.id);
+    await db.updateTask(task.id, { context: { syncRequested: true } });
+    const implementRuns = fakes.calls.filter((c) => c.phase === "implement").length;
+    await orch.step(task.id);
+    expect(fakes.syncs).toBe(1);
+    expect(fakes.forced.at(-1)).toBe(true);
+    expect(fakes.calls.filter((c) => c.phase === "implement")).toHaveLength(implementRuns);
+    expect(fakes.ready.at(-1)).toMatchObject({ ready: false });
+    expect((await get(task.id)).context.syncRequested).toBeUndefined();
+    expect((await drive(task.id)).at(-1)).toBe("awaiting_merge");
+    expect(fakes.ready.at(-1)).toMatchObject({ ready: true });
+  });
+
+  it("escalates when the PR is closed without a merge", async () => {
+    fakes.mergeWhenReady = false;
+    const task = await newTask();
+    await drive(task.id);
+    fakes.pr.state = "CLOSED";
     expect((await drive(task.id)).at(-1)).toBe("escalated");
-    expect((await get(task.id)).context.escalation).toMatch(/Dry run: PR #42 is ready to merge/);
-    expect(fakes.merged).toEqual([]);
+    expect((await get(task.id)).context.escalation).toBe("PR #42 was closed without a merge.");
   });
 });
 

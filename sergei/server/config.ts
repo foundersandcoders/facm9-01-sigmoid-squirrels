@@ -65,9 +65,6 @@ export function loadConfig(env: Env = process.env, cwd = process.cwd()): Factory
       envStartTimeoutMs: num(env.FACTORY_ENV_START_TIMEOUT_MS, 300_000),
       browserBaseUrl: env.FACTORY_BROWSER_URL ?? "http://localhost:4321",
       browserMcp,
-      mergeCooloffMs: num(env.FACTORY_MERGE_COOLOFF_MS, 10 * 60_000),
-      // Until the factory has earned trust it stops before merging (v2 §17 step 8). FACTORY_DRY_RUN_MERGE=0 turns merging on.
-      dryRunMerge: env.FACTORY_DRY_RUN_MERGE !== "0",
       tickMs: num(env.FACTORY_TICK_MS, 5000),
     },
   };

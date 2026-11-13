@@ -1,5 +1,6 @@
 /** The human loop: give the factory a task, decide on an escalated task, pick per-step models, watch agent runs. */
 import { expect, test } from "@playwright/test";
+import { PHASES } from "../shared/models";
 
 const ARTIFACT_DIR = process.env.ARTIFACT_DIR ?? "artifacts";
 const shot = (name: string) => ({ path: `${ARTIFACT_DIR}/screenshots/dashboard--${name}.png`, fullPage: true });
@@ -13,20 +14,57 @@ test("create a task from the dashboard", async ({ page }) => {
   await expect(page.locator(".orchestrator__state")).toHaveText(/^(on|off|not available)$/);
   await page.screenshot(shot("home"));
 
-  await page.getByLabel("Title").fill("Add a learnings page");
-  await page.getByLabel("Details (optional)").fill("List open learnings with their source task");
-  await page.getByLabel("Ticket (optional)").fill("#99");
-  await page.getByRole("button", { name: "Add task" }).click();
+  // A seeded task waits for its blocker, shown by ticket key.
+  const seededBlocked = table.locator("tbody tr").filter({ has: page.locator(".task-table__ticket", { hasText: /^#2$/ }) });
+  await expect(seededBlocked.locator(".waiting-for")).toHaveText("waiting for #3");
+
+  // Only an issue number: "99" is normalised to "#99"; blockers "3, #4 3" to ["#3", "#4"].
+  const issue = page.getByLabel("GitHub issue");
+  const blockedBy = page.getByLabel("Blocked by (optional)");
+  const add = page.getByRole("button", { name: "Add task" });
+  await expect(add).toBeDisabled();
+  await issue.fill("abc");
+  await expect(page.locator(".field-error")).toHaveText("Enter an issue number, like 12 or #12.");
+  await expect(add).toBeDisabled();
+  await issue.fill(" 99 ");
+  await blockedBy.fill("3, #4 3");
+  await expect(page.locator('[data-verify-unit="NewTaskForm"]')).toHaveAttribute("data-verify-blocked-by", "#3 #4");
+  await add.click();
 
   await expect(table).toHaveAttribute("data-verify-count", String(before + 1));
-  const row = table.locator("tbody tr", { hasText: "Add a learnings page" }).filter({ hasText: "#99" });
+  const row = table.locator("tbody tr").filter({ has: page.locator(".task-table__ticket", { hasText: /^#99$/ }) });
+  await expect(row.locator(".task-table__title > a")).toHaveText("#99");
   await expect(row.locator(".status-badge")).toHaveText("backlog");
-  await expect(row.locator(".task-table__ticket")).toHaveText("#99");
   await expect(row.locator(".task-table__attempts")).toHaveText("0");
   await expect(row.locator(".task-table__cost")).toHaveText("$0.00");
-  // The form resets to the defaults.
-  await expect(page.getByLabel("Title")).toHaveValue("");
-  await expect(page.getByLabel("Ticket (optional)")).toHaveValue("");
+  // #4 is done, so only #3 is still in the way.
+  await expect(row.locator(".waiting-for")).toHaveText("waiting for #3");
+  // The form clears.
+  await expect(issue).toHaveValue("");
+  await expect(blockedBy).toHaveValue("");
+
+  const created = (await (await page.request.get("/api/tasks")).json()) as Array<{ ticketKey: string; title: string; blockedBy: string[]; ready: boolean }>;
+  expect(created.find((t) => t.ticketKey === "#99")).toMatchObject({ title: "#99", ready: false });
+  expect(created.find((t) => t.ticketKey === "#99")?.blockedBy).toHaveLength(2);
+
+  // The API's errors are shown: a second task for the same issue, and an unknown blocker.
+  await issue.fill("#99");
+  await add.click();
+  await expect(page.getByRole("alert")).toContainText("Ticket #99 already has task");
+  await expect(issue).toHaveValue("#99");
+  await issue.fill("100");
+  await blockedBy.fill("999");
+  await add.click();
+  await expect(page.getByRole("alert")).toContainText("Unknown blocker #999");
+  await expect(table).toHaveAttribute("data-verify-count", String(before + 1));
+});
+
+test("a blocked task says what it waits for on its page", async ({ page }) => {
+  await page.goto("/");
+  await page.locator("tbody tr").filter({ has: page.locator(".task-table__ticket", { hasText: /^#2$/ }) }).locator(".task-table__title > a").click();
+  await expect(page.locator(".task-page__blocked .waiting-for")).toHaveText("waiting for #3");
+  await page.locator(".task-page__blocked .waiting-for a").click();
+  await expect(page.locator("h1")).toContainText("Tidy dashboard spacing");
 });
 
 test("an escalated task shows why, and requesting changes on a screenshot sends it back to implement", async ({ page }) => {
@@ -123,7 +161,7 @@ test("change a factory default model on the Models page; tasks without an overri
   await expect(page).toHaveURL(/\/models$/);
 
   const editor = page.locator('[data-verify-unit="DefaultModelsEditor"]');
-  await expect(editor.locator("tbody tr")).toHaveCount(9);
+  await expect(editor.locator("tbody tr")).toHaveCount(PHASES.length);
   await expect(editor.locator("#default-model-retro")).toHaveValue("claude-fable-5-2");
   await expect(editor.getByRole("button", { name: "Save defaults" })).toBeDisabled();
 

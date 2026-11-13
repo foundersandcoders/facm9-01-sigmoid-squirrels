@@ -16,7 +16,7 @@ pnpm e2e          # playwright (headless chromium); screenshots land in artifact
 bin/factory help  # the factory CLI (talks to the API on FACTORY_URL); add --json for machine output
 ```
 
-Agents drive the factory **only through `bin/factory`**, with `FACTORY_ACTOR=agent:<name>` set, never through the database. Exit codes and what agents may do: `docs/AUTONOMOUS-OPERATION.md` §3–4.
+The factory runs with no human input and never merges (`docs/INTERFACE.md` is the contract for external agents). Agents drive the factory **only through `bin/factory`**, with `FACTORY_ACTOR=agent:<name>` set, never through the database. Exit codes and what agents may do: `docs/AUTONOMOUS-OPERATION.md` §3–4.
 
 ## Layout
 

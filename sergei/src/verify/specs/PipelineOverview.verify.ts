@@ -10,7 +10,7 @@ const mixed = [
   task("a", "A", "implementing"),
   task("b", "B", "implementing"),
   task("c", "C", "browser_check"),
-  task("g", "G", "merging"),
+  task("g", "G", "awaiting_merge"),
   task("d", "D", "done"),
   task("e", "E", "backlog"),
 ];

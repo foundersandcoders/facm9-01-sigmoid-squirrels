@@ -21,6 +21,8 @@ registerUnit<TaskTableProps>({
         status: TaskStatusSchema,
         attempts: z.number().int().nonnegative(),
         costUsd: z.number().nonnegative(),
+        blockedBy: z.array(z.string()),
+        ready: z.boolean(),
         screenshotCount: z.number().int().nonnegative(),
         updatedAt: z.string(),
       }),
@@ -49,10 +51,33 @@ registerUnit<TaskTableProps>({
       props: { tasks: [task("id with spaces/?", "Refactor ".repeat(25).trim(), "escalated")] },
     },
     {
+      id: "blocked",
+      description: "#12 waits for #5 (implementing) and #4 (done): only #5 is listed. #13 is ready.",
+      props: {
+        tasks: [
+          task("t12", "#12", "backlog", { ticketKey: "#12", blockedBy: ["t5", "t4"], ready: false }),
+          task("t5", "Build the API", "implementing", { ticketKey: "#5" }),
+          task("t4", "Schema", "done", { ticketKey: "#4" }),
+          task("t13", "#13", "backlog", { ticketKey: "#13", blockedBy: ["t4"] }),
+        ],
+      },
+    },
+    {
+      id: "escalated-blocker",
+      probe: true,
+      description: "Probe: a blocker that escalated keeps blocking; a blocker missing from the list shows its short id.",
+      props: {
+        tasks: [
+          task("t20", "#20", "backlog", { ticketKey: "#20", blockedBy: ["t21", "gone-0000-1111"], ready: false }),
+          task("t21", "Broken", "escalated", { ticketKey: "#21" }),
+        ],
+      },
+    },
+    {
       id: "rounding",
       probe: true,
       description: "Probe: costs that need rounding (sub-cent, many decimals, large) still show two decimals.",
-      props: { tasks: [task("a", "A", "pr", { costUsd: 0.129 }), task("b", "B", "merging", { costUsd: 0.004 }), task("c", "C", "done", { costUsd: 1234.5 })] },
+      props: { tasks: [task("a", "A", "pr", { costUsd: 0.129 }), task("b", "B", "awaiting_merge", { costUsd: 0.004 }), task("c", "C", "done", { costUsd: 1234.5 })] },
     },
   ],
   invariants: [
@@ -74,6 +99,22 @@ registerUnit<TaskTableProps>({
           );
         });
         return bad.length === 0 || `wrong rows: ${bad.map((t) => t.id).join(",")}`;
+      },
+    },
+    {
+      id: "waiting-shown-iff-blocked",
+      description: "A row says 'waiting for ...' exactly when the task isn't ready and has unfinished blockers",
+      check: ({ root, props, contract }) => {
+        const shown = Array.from(root.querySelectorAll<HTMLElement>("tbody tr"))
+          .filter((tr) => {
+            const w = tr.querySelector<HTMLElement>(".waiting-for");
+            return w !== null && !w.hidden;
+          })
+          .map((tr) => tr.dataset.taskId);
+        const expected = props.tasks
+          .filter((t) => !t.ready && t.blockedBy.some((id) => props.tasks.find((x) => x.id === id)?.status !== "done"))
+          .map((t) => t.id);
+        return (shown.join() === expected.join() && contract.waiting === String(expected.length)) || `shown=${shown.join()} expected=${expected.join()} contract=${contract.waiting}`;
       },
     },
     {
@@ -105,7 +146,7 @@ registerUnit<TaskTableProps>({
       id: "links-to-task",
       description: "Each title links to its task page (URL-encoded id)",
       check: ({ root, props }) => {
-        const hrefs = Array.from(root.querySelectorAll("tbody a")).map((a) => a.getAttribute("href"));
+        const hrefs = Array.from(root.querySelectorAll("tbody .task-table__title > a")).map((a) => a.getAttribute("href"));
         const expected = props.tasks.map((t) => `/tasks/${encodeURIComponent(t.id)}`);
         return JSON.stringify(hrefs) === JSON.stringify(expected) || `hrefs=${JSON.stringify(hrefs)}`;
       },

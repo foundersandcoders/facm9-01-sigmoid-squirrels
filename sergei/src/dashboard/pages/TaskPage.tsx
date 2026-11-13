@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import type { FeedbackInput, TaskDetail } from "../../../shared/api";
+import type { FeedbackInput, TaskDetail, TaskSummary } from "../../../shared/api";
 import { DEFAULT_PHASE_MODELS, PHASES, type PhaseModels } from "../../../shared/models";
 import { api } from "../api";
 import { AgentRunList } from "../components/AgentRunList";
@@ -10,6 +10,7 @@ import { ScreenshotGallery } from "../components/ScreenshotGallery";
 import { StatusBadge } from "../components/StatusBadge";
 import { formatCost } from "../components/TaskTable";
 import { TaskNotes } from "../components/TaskNotes";
+import { WaitingFor } from "../components/WaitingFor";
 
 const DECISION_LABEL = { approve: "Retried the stage", request_changes: "Requested changes", comment: "Commented" } as const;
 
@@ -35,12 +36,15 @@ export function TaskPage({ id }: { id: string }) {
   const [modelsError, setModelsError] = useState<string | null>(null);
   /** Shown immediately on change; cleared once saved (or rolled back on error). */
   const [pendingOverrides, setPendingOverrides] = useState<PhaseModels | null>(null);
+  /** All tasks, to show blockers by ticket key. */
+  const [allTasks, setAllTasks] = useState<TaskSummary[]>([]);
   const [defaults, setDefaults] = useState<PhaseModels>(DEFAULT_PHASE_MODELS);
   const [stepping, setStepping] = useState(false);
   const [stepNote, setStepNote] = useState<string | null>(null);
 
   const load = useCallback(() => {
     api.getTask(id).then(setDetail, (err: unknown) => setLoadError(err instanceof Error ? err.message : String(err)));
+    api.listTasks().then(setAllTasks, () => setAllTasks([]));
   }, [id]);
   useEffect(load, [load]);
   useEffect(() => {
@@ -138,6 +142,11 @@ export function TaskPage({ id }: { id: string }) {
           </>
         )}
       </p>
+      {!task.ready && task.blockedBy.length > 0 && (
+        <p className="task-page__blocked">
+          <WaitingFor blockedBy={task.blockedBy} tasks={allTasks} />
+        </p>
+      )}
       {runError && <p role="alert" className="error">{runError}</p>}
       {stepNote && <p className="task-page__step-note" role="status">{stepNote}</p>}
       <PipelineProgress status={task.status} needsBrowser={task.context.needsBrowser} />

@@ -16,7 +16,7 @@ export function TaskNotes({ context }: TaskNotesProps) {
       {highRisk && (
         <div className="task-notes__risk">
           <h2>High risk</h2>
-          <p>The factory will not merge this on its own.</p>
+          <p>The pull request gets the risk:high label, so the merge agent knows to look closer.</p>
           {reasons.length > 0 ? (
             <ul className="task-notes__reasons">
               {reasons.map((r, i) => (

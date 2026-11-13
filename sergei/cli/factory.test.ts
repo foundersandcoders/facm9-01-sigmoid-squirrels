@@ -231,6 +231,17 @@ describe("factory CLI", () => {
     expect(list.data[0]).toMatchObject({ taskId: task.id, by: "agent:conductor", message: "Touches payments: please decide" });
   });
 
+  it("follows the event feed with a cursor", async () => {
+    await cli(["add", "--ticket", "#5"]);
+    const first = await json<{ events: Array<{ id: number; type: string; ticketKey: string; status: string }>; cursor: number }>(["events"]);
+    expect(first.data.events.map((e) => [e.type, e.ticketKey, e.status])).toEqual([["task_created", "#5", "backlog"]]);
+    expect((await json<{ events: unknown[]; cursor: number }>(["events", "--since", String(first.data.cursor)])).data).toEqual({ events: [], cursor: first.data.cursor });
+    await cli(["add", "--ticket", "#6"]);
+    const next = await json<{ events: Array<{ ticketKey: string }> }>(["events", "--since", String(first.data.cursor), "--types", "task_created"]);
+    expect(next.data.events.map((e) => e.ticketKey)).toEqual(["#6"]);
+    expect((await cli(["events", "--since", "abc"])).code).toBe(EXIT.invalid);
+  });
+
   it("status reports the loop and spend", async () => {
     const r = await json<{ loop: { available: boolean }; costUsd: number }>(["status"]);
     expect(r.data).toMatchObject({ loop: { available: false, running: false }, costUsd: 0 });

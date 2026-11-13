@@ -100,6 +100,16 @@ export function createApp(db: FactoryDb, opts: { runner?: TestRunner; policy?: R
 
   app.get("/api/notifications", async (c) => c.json(await db.listNotifications()));
 
+  /** The event feed (docs/INTERFACE.md): `?since=<event id>&limit=<n>&types=a,b`. Poll with the returned cursor. */
+  app.get("/api/events", async (c) => {
+    const since = Number(c.req.query("since") ?? 0);
+    const limit = Number(c.req.query("limit") ?? 200);
+    if (!Number.isInteger(since) || since < 0 || !Number.isInteger(limit) || limit < 1) return c.json({ error: "since and limit must be whole numbers" }, 400);
+    const types = c.req.query("types")?.split(",").map((t) => t.trim()).filter(Boolean);
+    const events = await db.eventsSince(since, limit, types);
+    return c.json({ events, cursor: events.at(-1)?.id ?? since });
+  });
+
   app.post("/api/notifications", async (c) => {
     const body = (await c.req.json().catch(() => null)) as { message?: unknown; taskId?: unknown } | null;
     if (typeof body?.message !== "string" || !body.message.trim()) return c.json({ error: "A notification needs a message" }, 400);
@@ -127,6 +137,16 @@ export function createApp(db: FactoryDb, opts: { runner?: TestRunner; policy?: R
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid input" }, 400);
     const id = await planner.start(parsed.data.source, c.get("actor"));
     return c.json({ id, status: "running" }, 202);
+  });
+
+  /** A merge agent asks the factory to move a PR's change onto the latest base and resolve conflicts. */
+  app.post("/api/tasks/:id/sync", async (c) => {
+    const task = await db.getTask(c.req.param("id"));
+    if (!task) return c.json({ error: "Task not found" }, 404);
+    if (task.status !== "awaiting_merge") return c.json({ error: `Only a task awaiting merge can be synced; this one is ${task.status}` }, 409);
+    await db.updateTask(task.id, { context: { syncRequested: true } });
+    await db.recordEvent(task.id, "sync_requested", { by: c.get("actor") });
+    return c.json({ ok: true }, 202);
   });
 
   /** Run one step of this task now, beside the loop. Returns at once; the step runs in the background. */

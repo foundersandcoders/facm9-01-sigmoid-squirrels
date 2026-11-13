@@ -36,7 +36,7 @@ describe("tasks", () => {
   it("rejects a blank title", async () => {
     const res = await post("/api/tasks", { title: "   " });
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: "Title is required" });
+    expect(await res.json()).toEqual({ error: "Title is required (or give a ticket)" });
   });
 
   it("rejects a non-JSON body", async () => {

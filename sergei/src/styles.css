@@ -142,6 +142,9 @@ button.primary:not(:disabled), .run-tests:not(:disabled) { background: #0b5cad; 
 .task-table__ticket { font-family: ui-monospace, monospace; font-size: 12px; color: #555; white-space: nowrap; }
 .task-table__cost { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .task-page__ticket { font-family: ui-monospace, monospace; font-size: 0.7em; color: #555; margin-right: 8px; }
+.waiting-for { margin-left: 8px; font-size: 11px; background: #eef1f5; color: #555; padding: 1px 6px; border-radius: 999px; white-space: nowrap; }
+.task-page__blocked .waiting-for { margin-left: 0; font-size: 13px; }
+.field-error { color: #cf222e; font-size: 12px; margin: 4px 0 0; }
 .task-page__facts { color: #333; font-size: 13px; }
 
 /* ---- Agent runs ---- */

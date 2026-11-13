@@ -5,8 +5,10 @@ import { PhaseModels, PhaseSchema, type Phase } from "./models";
 
 export const TaskStatusSchema = z.enum(TASK_STATUSES);
 
-export const CreateTaskInput = z.object({
-  title: z.string().trim().min(1, "Title is required").max(200),
+export const CreateTaskInput = z
+  .object({
+  /** Optional with a ticket: the task is titled with the key until scoping copies the issue's title (v2 §4.2). */
+  title: z.string().trim().max(200).default(""),
   description: z.string().trim().max(5000).default(""),
   /** The issue this task builds, e.g. "#12". One task per ticket. */
   ticketKey: z.string().trim().min(1).max(100).optional(),
@@ -14,7 +16,9 @@ export const CreateTaskInput = z.object({
   phaseModels: PhaseModels.default({}),
   /** Tasks (ids or ticket keys like "#5") that must be done (merged) before this one starts. */
   blockedBy: z.array(z.string().trim().min(1)).default([]),
-});
+})
+  .refine((t) => t.title.length > 0 || Boolean(t.ticketKey), { message: "Title is required (or give a ticket)", path: ["title"] })
+  .transform((t) => ({ ...t, title: t.title || t.ticketKey! }));
 export type CreateTaskInput = z.input<typeof CreateTaskInput>;
 
 /** Change a task's per-phase overrides: set some, clear others (they fall back to the factory default). */
@@ -88,6 +92,14 @@ export interface TaskContext {
   prTitle?: string;
   prBody?: string;
   prOpenedAt?: string;
+  /** When the factory last pushed; reviews before this are already handled. */
+  lastPushAt?: string;
+  /** When the factory marked the PR ready for review (CI green). */
+  readyAt?: string;
+  /** A merge agent asked the factory to move the change onto the latest base (`factory sync`). */
+  syncRequested?: boolean;
+  /** The next push replaces the remote branch (--force-with-lease), after a move onto the base. */
+  forcePush?: boolean;
   escalation?: string;
   escalatedFrom?: TaskStatus;
   envWait?: string;

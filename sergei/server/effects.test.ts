@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Task } from "../shared/api";
-import { addedHatches, createEffects, isNotYetImplemented, newTypeErrors, parseDiff, parsePrChecks, parseTypeErrors, type EffectsConfig } from "./effects";
+import { addedHatches, createEffects, isNotYetImplemented, newTypeErrors, parseDiff, parsePrStatus, parseTypeErrors, type EffectsConfig } from "./effects";
 
 describe("parsers", () => {
   it("parse tsc errors relative to the project and match them without line and column", () => {
@@ -43,14 +43,21 @@ describe("parsers", () => {
     ]);
   });
 
-  it("read PR checks: no checks pass, pending waits, a failure or a conflict fails", () => {
-    const view = (rollup: unknown[], mergeable = "MERGEABLE") => JSON.stringify({ headRefOid: "abc", mergeable, statusCheckRollup: rollup });
-    expect(parsePrChecks(view([]))).toEqual({ state: "pass", headSha: "abc", failures: [] });
-    expect(parsePrChecks(view([{ name: "ci", status: "IN_PROGRESS" }])).state).toBe("pending");
-    expect(parsePrChecks(view([{ name: "ci", status: "COMPLETED", conclusion: "FAILURE" }]))).toMatchObject({ state: "fail", failures: ["ci"] });
-    expect(parsePrChecks(view([{ context: "deploy", state: "ERROR" }]))).toMatchObject({ state: "fail", failures: ["deploy"] });
-    expect(parsePrChecks(view([], "CONFLICTING")).state).toBe("fail");
-    expect(parsePrChecks(view([], "UNKNOWN")).state).toBe("pending");
+  it("read the PR: state, draft, conflicts, checks (none pass, pending waits, a failure fails) and change requests", () => {
+    const view = (rollup: unknown[], extra: Record<string, unknown> = {}) =>
+      JSON.stringify({ state: "OPEN", isDraft: true, headRefOid: "abc", mergeable: "MERGEABLE", statusCheckRollup: rollup, reviews: [], ...extra });
+    expect(parsePrStatus(view([]))).toEqual({ state: "OPEN", isDraft: true, headSha: "abc", checks: "pass", failures: [], changesRequested: [], conflicting: false });
+    expect(parsePrStatus(view([{ name: "ci", status: "IN_PROGRESS" }])).checks).toBe("pending");
+    expect(parsePrStatus(view([{ name: "ci", status: "COMPLETED", conclusion: "FAILURE" }]))).toMatchObject({ checks: "fail", failures: ["ci"] });
+    expect(parsePrStatus(view([{ context: "deploy", state: "ERROR" }]))).toMatchObject({ checks: "fail", failures: ["deploy"] });
+    expect(parsePrStatus(view([], { mergeable: "CONFLICTING" })).conflicting).toBe(true);
+    expect(parsePrStatus(view([], { mergeable: "UNKNOWN" })).checks).toBe("pending");
+    expect(parsePrStatus(view([], { state: "MERGED", isDraft: false })).state).toBe("MERGED");
+    const reviews = [
+      { state: "APPROVED", body: "ok", submittedAt: "2026-11-13T10:00:00Z", author: { login: "a" } },
+      { state: "CHANGES_REQUESTED", body: "Rename it", submittedAt: "2026-11-13T11:00:00Z", author: { login: "merge-agent" } },
+    ];
+    expect(parsePrStatus(view([], { reviews })).changesRequested).toEqual([{ at: "2026-11-13T11:00:00Z", by: "merge-agent", body: "Rename it" }]);
   });
 });
 
@@ -148,6 +155,25 @@ describe("git and the gate, against a real repository", () => {
     const result = await fx.gate(worktree, await fx.diff(worktree));
     expect(result.steps.find((s) => s.name === "escape hatches")).toMatchObject({ ok: false, output: "The change adds: 1 more `as any`." });
     rmSync(join(worktree, "src", "c.ts"));
+  });
+
+  it("moves the change onto a moved base as one patch, leaving conflict markers in conflicting files", async () => {
+    const fx = createEffects(config);
+    const other = { ...task, id: "fedcba9876543210", title: "Conflicting change" } as Task;
+    const { worktree } = await fx.createWorktree(other);
+    writeFileSync(join(worktree, "src", "a.ts"), "export const a = 'task';\n");
+    writeFileSync(join(worktree, "src", "mine.ts"), "export const mine = 1;\n");
+    expect(await fx.syncWithBase(worktree)).toEqual({ upToDate: true, conflicts: [] });
+    // Someone merges a change to the same line on the base.
+    writeFileSync(join(config.repo, "app", "src", "a.ts"), "export const a = 'base';\n");
+    git(config.repo, "commit", "-am", "base moves");
+    git(config.repo, "push", "origin", "factory/main");
+    const result = await fx.syncWithBase(worktree);
+    expect(result).toEqual({ upToDate: false, conflicts: ["src/a.ts"] });
+    const { readFileSync } = await import("node:fs");
+    expect(readFileSync(join(worktree, "src", "a.ts"), "utf8")).toMatch(/<<<<<<<[\s\S]*'base'[\s\S]*'task'/);
+    expect(readFileSync(join(worktree, "src", "mine.ts"), "utf8")).toBe("export const mine = 1;\n");
+    expect(git(worktree, "rev-parse", "HEAD")).toBe(git(config.repo, "rev-parse", "origin/factory/main"));
   });
 
   it("commits only the project folder and pushes the branch", async () => {

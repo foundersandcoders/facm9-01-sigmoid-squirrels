@@ -1,8 +1,9 @@
 /**
  * Task lifecycle shared by the server, the CLI and the dashboard (BUILD-SPEC v2 §3, without the human gates).
  *
- * The factory runs fully autonomously: every stage is an agent or the factory itself. The only stop is
- * `escalated`, where a person or the conductor agent (through the CLI) decides. Pure: no I/O.
+ * The factory runs on its own: every stage is an agent or the factory itself. It never merges: it opens a PR,
+ * keeps it green, marks it ready, and a merge agent (or a person) merges it. The only stop is `escalated`,
+ * where a person or an orchestrator agent (through the CLI) decides. Pure: no I/O.
  */
 export const TASK_STATUSES = [
   "backlog",
@@ -13,7 +14,7 @@ export const TASK_STATUSES = [
   "reviewing",
   "browser_check",
   "pr",
-  "merging",
+  "awaiting_merge",
   "done",
   "escalated",
 ] as const;
@@ -29,14 +30,14 @@ export const FACTORY_STAGES: ReadonlySet<TaskStatus> = new Set([
   "reviewing",
   "browser_check",
   "pr",
-  "merging",
+  "awaiting_merge",
 ]);
 
 /** Statuses where the pipeline waits for a decision. */
 export const AWAITING_HUMAN: ReadonlySet<TaskStatus> = new Set(["escalated"]);
 
 /** Stages in which the task's worktree holds code changes. */
-const CODE_STAGES: ReadonlySet<TaskStatus> = new Set(["implementing", "reviewing", "browser_check", "pr", "merging"]);
+const CODE_STAGES: ReadonlySet<TaskStatus> = new Set(["implementing", "reviewing", "browser_check", "pr", "awaiting_merge"]);
 
 export function isTaskStatus(value: string): value is TaskStatus {
   return (TASK_STATUSES as readonly string[]).includes(value);
@@ -60,8 +61,8 @@ export function afterSuccess(stage: TaskStatus, opts: { needsBrowser?: boolean }
     case "browser_check":
       return "pr";
     case "pr":
-      return "merging";
-    case "merging":
+      return "awaiting_merge";
+    case "awaiting_merge":
       return "done";
     case "done":
     case "escalated":
@@ -81,7 +82,7 @@ export function afterFailure(stage: TaskStatus, attempts: number, maxAttempts: n
     case "implementing":
     case "reviewing":
     case "browser_check":
-    case "merging":
+    case "awaiting_merge":
       return "implementing";
     default:
       return "escalated";
@@ -128,8 +129,13 @@ export const PIPELINE: readonly Stage[] = [
   { status: "implementing", label: "Implement", actor: "agent", doing: "Implementer makes the locked tests pass; the factory runs the gate" },
   { status: "reviewing", label: "Review", actor: "agent", doing: "Read-only reviewer checks correctness, integration risk and simplicity" },
   { status: "browser_check", label: "Browser check", actor: "agent", doing: "Browser agent checks each acceptance criterion in the running app" },
-  { status: "pr", label: "Pull request", actor: "system", doing: "Commit, push and open the pull request" },
-  { status: "merging", label: "Merge", actor: "system", doing: "Merge when risk is normal and the checks are green" },
+  { status: "pr", label: "Pull request", actor: "system", doing: "Commit, push and open a draft pull request" },
+  {
+    status: "awaiting_merge",
+    label: "Awaiting merge",
+    actor: "system",
+    doing: "CI runs; the factory fixes failing checks and requested changes, marks the PR ready, and a merge agent merges it",
+  },
   { status: "done", label: "Done", actor: "system", doing: "Merged" },
 ];
 

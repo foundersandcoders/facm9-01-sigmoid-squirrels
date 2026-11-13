@@ -19,7 +19,7 @@ registerUnit<PipelineProgressProps>({
     { id: "implementing", description: "Mid-pipeline, an agent is working; browser need unknown, so the browser check shows.", props: { status: "implementing" } },
     { id: "reviewing-no-browser", description: "Reviewing a change that needs no browser: the next stage is the pull request.", props: { status: "reviewing", needsBrowser: false } },
     { id: "reviewing-browser", description: "Reviewing a visible change: the browser check comes next.", props: { status: "reviewing", needsBrowser: true } },
-    { id: "merging", description: "The factory merges.", props: { status: "merging", needsBrowser: false } },
+    { id: "awaiting_merge", description: "The factory merges.", props: { status: "awaiting_merge", needsBrowser: false } },
     { id: "backlog", probe: true, description: "Probe: first stage, nothing done yet.", props: { status: "backlog" } },
     { id: "done", probe: true, description: "Probe: last stage, nothing next.", props: { status: "done" } },
     { id: "escalated", probe: true, description: "Probe: escalated sits outside the pipeline; no stage is current.", props: { status: "escalated", needsBrowser: true } },

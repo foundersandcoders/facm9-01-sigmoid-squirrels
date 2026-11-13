@@ -3,6 +3,7 @@ import { AWAITING_HUMAN } from "../../../shared/lifecycle";
 import { verifyAttrs } from "../../verify/core/contract";
 import { PipelineProgress } from "./PipelineProgress";
 import { StatusBadge } from "./StatusBadge";
+import { WaitingFor, pendingBlockers } from "./WaitingFor";
 
 export interface TaskTableProps {
   tasks: TaskSummary[];
@@ -13,8 +14,9 @@ export const formatCost = (usd: number) => `$${usd.toFixed(2)}`;
 export function TaskTable({ tasks }: TaskTableProps) {
   const awaiting = tasks.filter((t) => AWAITING_HUMAN.has(t.status)).length;
   const cost = tasks.reduce((sum, t) => sum + t.costUsd, 0);
+  const waiting = tasks.filter((t) => !t.ready && pendingBlockers(t.blockedBy, tasks).length > 0).length;
   return (
-    <section className="task-table" {...verifyAttrs({ unit: "TaskTable", count: tasks.length, awaiting, cost: cost.toFixed(2) })}>
+    <section className="task-table" {...verifyAttrs({ unit: "TaskTable", count: tasks.length, awaiting, waiting, cost: cost.toFixed(2) })}>
       {tasks.length === 0 ? (
         <p className="empty">No tasks yet. Add one above.</p>
       ) : (
@@ -38,6 +40,7 @@ export function TaskTable({ tasks }: TaskTableProps) {
                 <td className="task-table__title">
                   <a href={`/tasks/${encodeURIComponent(t.id)}`}>{t.title}</a>
                   {AWAITING_HUMAN.has(t.status) && <span className="needs-you">Needs you</span>}
+                  {!t.ready && t.blockedBy.length > 0 && <WaitingFor blockedBy={t.blockedBy} tasks={tasks} />}
                 </td>
                 <td>
                   <StatusBadge status={t.status} />

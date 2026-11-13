@@ -12,7 +12,7 @@ import { join, relative, resolve } from "node:path";
 import type { Task } from "../shared/api";
 import type { FileChange } from "../shared/risk";
 import { runClaude } from "./claude";
-import type { EnvController, Effects, GateResult, GateStep, PrChecks } from "./orchestrator";
+import type { EnvController, Effects, GateResult, GateStep, PrStatus } from "./orchestrator";
 
 export interface EffectsConfig {
   /** Git repository root (the one the factory makes worktrees of). */
@@ -339,11 +339,45 @@ export function createEffects(config: EffectsConfig): Effects {
       return { ok: r.code === 0, output: tail(`${r.stdout}\n${r.stderr}`) };
     },
 
-    async commitAndPush(worktree, branch, message) {
+    async commitAndPush(worktree, branch, message, force) {
       await must(["git", "add", "-A", "."], worktree);
       const staged = await run(["git", "diff", "--cached", "--quiet"], worktree);
       if (staged.code !== 0) await must(["git", "commit", "--no-verify", "-m", message], worktree);
-      await must(["git", "push", "-u", config.remote, `HEAD:refs/heads/${branch}`], worktree);
+      // After a move onto the base the branch no longer contains the remote commits; the lease refuses the
+      // push if someone else pushed in the meantime (v2 §9).
+      await must(["git", "push", ...(force ? ["--force-with-lease"] : []), "-u", config.remote, `HEAD:refs/heads/${branch}`], worktree);
+    },
+
+    async syncWithBase(worktree) {
+      await must(["git", "fetch", config.remote, config.base], worktree);
+      const mb = await mergeBase(worktree);
+      const tip = await must(["git", "rev-parse", baseRef], worktree);
+      if (mb === tip) return { upToDate: true, conflicts: [] };
+      const root = await must(["git", "rev-parse", "--show-toplevel"], worktree);
+      await must(["git", "add", "-A", "."], worktree);
+      const scratch = mkdtempSync(join(tmpdir(), "factory-sync-"));
+      const patch = join(scratch, "change.patch");
+      try {
+        // The task's own change since the merge base, as one patch, applied with a three-way merge.
+        // Untrimmed: a patch without its final newline is corrupt.
+        const diff = await run(["git", "diff", "--cached", "--binary", mb, "--", config.projectDir || "."], root);
+        if (diff.code !== 0) throw new Error(`git diff failed: ${diff.stderr.slice(-800)}`);
+        writeFileSync(patch, diff.stdout);
+        const before = await must(["git", "rev-parse", "HEAD"], root);
+        await must(["git", "reset", "--hard", baseRef], root);
+        if (!diff.stdout.trim()) return { upToDate: false, conflicts: [] };
+        const applied = await run(["git", "apply", "--3way", "--index", patch], root);
+        const conflicts = (await must(["git", "diff", "--name-only", "--relative", "--diff-filter=U"], worktree)).split("\n").filter(Boolean);
+        if (applied.code !== 0 && conflicts.length === 0) {
+          // Not a conflict: put the change back exactly where it was, and stop.
+          await must(["git", "reset", "--hard", before], root);
+          await must(["git", "apply", "--index", patch], root);
+          throw new Error(`Could not move the change onto ${baseRef}: ${(applied.stderr || applied.stdout).trim().slice(-800)}`);
+        }
+        return { upToDate: false, conflicts };
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
     },
 
     async createPr(worktree, branch, title, body) {
@@ -352,7 +386,8 @@ export function createEffects(config: EffectsConfig): Effects {
       writeFileSync(file, body);
       try {
         // Name the head branch explicitly (v2 lesson 39).
-        const url = await must(["gh", "pr", "create", "--base", config.base, "--head", branch, "--title", title, "--body-file", file], worktree);
+        // A draft: the factory marks it ready once CI is green (AUTONOMOUS-OPERATION §5).
+        const url = await must(["gh", "pr", "create", "--draft", "--base", config.base, "--head", branch, "--title", title, "--body-file", file], worktree);
         const n = Number(/\/pull\/(\d+)/.exec(url)?.[1]);
         if (!n) throw new Error(`gh pr create gave no PR number: ${url}`);
         return n;
@@ -372,34 +407,49 @@ export function createEffects(config: EffectsConfig): Effects {
       }
     },
 
-    async prChecks(worktree, pr): Promise<PrChecks> {
-      const raw = await must(["gh", "pr", "view", String(pr), "--json", "headRefOid,mergeable,statusCheckRollup"], worktree);
-      return parsePrChecks(raw);
+    async prStatus(worktree, pr): Promise<PrStatus> {
+      const raw = await must(["gh", "pr", "view", String(pr), "--json", "state,isDraft,headRefOid,mergeable,statusCheckRollup,reviews"], worktree);
+      return parsePrStatus(raw);
     },
 
-    async mergePr(worktree, pr, headSha) {
-      // --match-head-commit: refuse if someone pushed after the checks (AUTONOMOUS-OPERATION §5).
-      await must(["gh", "pr", "merge", String(pr), "--squash", "--match-head-commit", headSha], worktree);
+    async setReady(worktree, pr, ready, labels) {
+      await must(["gh", "pr", "ready", String(pr), ...(ready ? [] : ["--undo"])], worktree).catch((error: Error) => {
+        // Already in the wanted state is fine.
+        if (!/already|is not a draft|is a draft/i.test(error.message)) throw error;
+      });
+      for (const label of labels) {
+        await run(["gh", "label", "create", label, "--color", label === "risk:high" ? "b60205" : "0e8a16", "--force"], worktree);
+      }
+      // The risk label is exclusive: drop the other one.
+      const drop = labels.includes("risk:high") ? ["risk:low"] : labels.includes("risk:low") ? ["risk:high"] : [];
+      if (labels.length || drop.length) {
+        await must(["gh", "pr", "edit", String(pr), ...labels.flatMap((l) => ["--add-label", l]), ...drop.flatMap((l) => ["--remove-label", l])], worktree);
+      }
     },
 
     env,
   };
 }
 
-export function parsePrChecks(raw: string): PrChecks {
+export function parsePrStatus(raw: string): PrStatus {
   const view = JSON.parse(raw) as {
+    state: string;
+    isDraft?: boolean;
     headRefOid: string;
     mergeable?: string;
     statusCheckRollup?: Array<{ name?: string; context?: string; status?: string; conclusion?: string; state?: string }>;
+    reviews?: Array<{ state: string; body?: string; submittedAt?: string; author?: { login?: string } }>;
   };
-  if (view.mergeable === "CONFLICTING") return { state: "fail", headSha: view.headRefOid, failures: [`The branch conflicts with the base branch`] };
+  const state = view.state === "MERGED" ? "MERGED" : view.state === "CLOSED" ? "CLOSED" : "OPEN";
+  const changesRequested = (view.reviews ?? [])
+    .filter((r) => r.state === "CHANGES_REQUESTED")
+    .map((r) => ({ at: r.submittedAt ?? "", by: r.author?.login ?? "a reviewer", body: (r.body ?? "").trim() || "(no comment)" }));
+  const base = { state, isDraft: Boolean(view.isDraft), headSha: view.headRefOid, changesRequested, conflicting: view.mergeable === "CONFLICTING" } as const;
   const checks = view.statusCheckRollup ?? [];
   const name = (c: (typeof checks)[number]) => c.name ?? c.context ?? "check";
-  const failures = checks
-    .filter((c) => ["FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "ERROR"].includes(c.conclusion ?? c.state ?? ""))
-    .map(name);
-  if (failures.length) return { state: "fail", headSha: view.headRefOid, failures };
+  const failures = checks.filter((c) => ["FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "ERROR"].includes(c.conclusion ?? c.state ?? "")).map(name);
+  if (failures.length) return { ...base, checks: "fail", failures };
   const pending = checks.some((c) => (c.status && c.status !== "COMPLETED") || c.state === "PENDING" || c.state === "EXPECTED");
-  if (pending || view.mergeable === "UNKNOWN") return { state: "pending", headSha: view.headRefOid, failures: [] };
-  return { state: "pass", headSha: view.headRefOid, failures: [] };
+  if (pending || view.mergeable === "UNKNOWN") return { ...base, checks: "pending", failures: [] };
+  return { ...base, checks: "pass", failures: [] };
 }

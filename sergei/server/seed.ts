@@ -68,9 +68,6 @@ await db.updateTask(demo.id, {
   },
 });
 
-// 2. Backlog.
-await db.createTask({ title: "Add a learnings page to the dashboard", description: "", ticketKey: "#2" }, "backlog", "seed");
-
 // 3. Implementing, mid-flight, with the implementer overridden to Sonnet.
 const tidyModels: PhaseModels = { implementing: MODELS.sonnet };
 const tidy = await db.createTask({ title: "Tidy dashboard spacing", description: "Small CSS-only change.", ticketKey: "#3", phaseModels: tidyModels }, "implementing", "seed");
@@ -92,12 +89,15 @@ await db.updateTask(tidy.id, {
   },
 });
 
+// 2. Backlog, waiting for #3 to be merged.
+await db.createTask({ title: "Add a learnings page to the dashboard", description: "", ticketKey: "#2", blockedBy: ["#3"] }, "backlog", "seed");
+
 // 4. Done, without a browser check.
 const readme = await db.createTask({ title: "Document the factory CLI", description: "README section for bin/factory.", ticketKey: "#4", }, "done", "seed");
 await run(readme.id, "scoping", "agent", {}, { status: "passed", costUsd: 0.12, turns: 5, summary: "Docs-only change." });
 await run(readme.id, "implementing", "agent", {}, { status: "passed", costUsd: 0.31, turns: 11, summary: "Wrote the CLI section." });
 await run(readme.id, "pr", "publish", null, { status: "passed", summary: "Opened PR #42." });
-await run(readme.id, "merging", "merge", null, { status: "passed", summary: "Merged PR #42." });
+await run(readme.id, "awaiting_merge", "merge", null, { status: "passed", summary: "Merged PR #42." });
 await db.updateTask(readme.id, { attempts: 1, branch: "factory/4-cli-docs", prNumber: 42, context: { needsBrowser: false, risk: { level: "low", reasons: [] } } });
 
 db.close();
