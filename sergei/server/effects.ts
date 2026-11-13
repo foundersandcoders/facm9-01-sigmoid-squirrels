@@ -248,7 +248,7 @@ export function createEffects(config: EffectsConfig): Effects {
   };
 
   return {
-    claude: (call, opts) => runClaude(call, { ...opts, command: config.claudeCommand }),
+    claude: (call, opts) => runClaude(call, { cwd: opts.cwd, runDir: opts.runDir, env: opts.env, command: config.claudeCommand }),
 
     async createWorktree(task: Task) {
       const slug = (task.ticketKey ? `issue-${task.ticketKey.replace(/\D/g, "")}-` : "") + task.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40);

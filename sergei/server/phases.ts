@@ -20,6 +20,8 @@ export interface PhaseContext {
   browserMcp?: Record<string, unknown> | undefined;
   /** Pre-tool-use hook settings that refuse edits to locked files (implement only). */
   settings?: object | undefined;
+  /** The base branch on `origin` that review and PR text diff against. Default "main". */
+  baseBranch?: string | undefined;
 }
 
 /** USD per run (v2 §15). */
@@ -33,6 +35,8 @@ export const BUDGETS: Record<Phase, number> = {
   pr: 1.5,
   decider: 1.5,
   retro: 0.5,
+  planning: 4,
+  conductor: 1.5,
 };
 
 const READ = ["Read", "Grep", "Glob", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git status:*)", "Bash(git show:*)", "Bash(gh issue view:*)"];
@@ -148,6 +152,82 @@ function lockedBlock(locked: string[]): string {
   return `\n## Locked test files. Do not edit them\n\n${locked.map((f) => `- ${f}`).join("\n")}\n`;
 }
 
+/**
+ * The phase skills each stage follows (v2 §4: "the prompt can start with a phase skill that people also use").
+ * Paths are relative to the project folder, the run's cwd. Several skills set `disable-model-invocation`, so the
+ * prompt tells the agent to Read them rather than invoke them. Precedence: headless rules > overrides > skill.
+ */
+export const PHASE_SKILLS: Record<AgentStage, string[]> = {
+  scoping: [".claude/skills/to-spec/SKILL.md"],
+  design: [".claude/skills/codebase-design/SKILL.md", ".claude/skills/codebase-design/DEEPENING.md", ".claude/skills/domain-modeling/SKILL.md"],
+  test_writing: [".claude/skills/tdd/SKILL.md", ".claude/skills/tdd/tests.md", ".claude/skills/tdd/mocking.md"],
+  implementing: [".claude/skills/implement/SKILL.md", ".claude/skills/tdd/SKILL.md", ".claude/skills/tdd/mocking.md"],
+  reviewing: [".claude/skills/code-review/SKILL.md"],
+  browser_check: [],
+  pr: [".claude/skills/pr/SKILL.md"],
+};
+
+const TRACKER =
+  "Where a skill mentions the issue tracker or `/setup-matt-pocock-skills`: the ticket is the GitHub issue below, read with `gh issue view`. The factory does every tracker write (issues, labels, comments).";
+
+function overrides(stage: AgentStage, task: Task, ctx: PhaseContext): string[] {
+  const d = docPaths(task);
+  const base = `origin/${ctx.baseBranch ?? "main"}`;
+  switch (stage) {
+    case "scoping":
+      return [
+        `Use the spec template for the solution doc: Problem Statement, Solution, User Stories, Implementation Decisions, Testing Decisions, Out of Scope, Further Notes. Write it to \`${d.solution}\`; do not publish it or apply labels.`,
+        "Put the acceptance criteria in the doc as a numbered, testable list. The user stories can be as long as the change needs, not longer.",
+        "Sketch the test seams in Testing Decisions. Do not check them with a user; the design phase settles them.",
+        "If `GLOSSARY.md` exists, use its vocabulary and respect ADRs in `docs/adr/`. Do not create or edit either in this phase.",
+        TRACKER,
+      ];
+    case "design":
+      return [
+        "Use the deep-module vocabulary (module, interface, seam, adapter, depth) in the task list, and name the seams the tests go at.",
+        "Do not use DESIGN-IT-TWICE (no parallel sub-agents). Compare alternatives yourself when it matters, and record the choice in the task list.",
+        "From domain-modeling, do not run a session with a user. Update `GLOSSARY.md` only for a term this change introduces or sharpens. Write an ADR in `docs/adr/` only when all three of its tests hold (hard to reverse, surprising, a real trade-off).",
+        TRACKER,
+      ];
+    case "test_writing":
+      return [
+        `The seams are the ones in \`${d.tasks}\`. They are not confirmed with a user; if one is missing or wrong, ask in \`questions\`.`,
+        "Write all the tests for the task list now, before any implementation. The factory's red check runs them; the implement phase does the green half. This replaces the one-test-at-a-time loop.",
+        "Test behaviour at the highest seam through public interfaces, never implementation details, and never with tautological expected values.",
+      ];
+    case "implementing":
+      return [
+        `The "ticket" or spec is the task list \`${d.tasks}\` with the ticket below. It is already fetched; do not ask which ticket.`,
+        "Do the green half of tdd: the locked tests are the red tests. Add tests of your own only at the seams the task list names.",
+        "Do not commit. The factory commits after the checks.",
+        "Do not run code-review at the end. A separate review phase does.",
+        TRACKER,
+      ];
+    case "reviewing":
+      return [
+        `The fixed point is the merge base with \`${base}\`. The factory commits after review, so run \`git diff --merge-base ${base}\` (working tree against the merge base) rather than \`git diff ${base}...HEAD\`, which shows committed work only. Run \`git status --short\` and Read any untracked file, because new files do not show in \`git diff\`.`,
+        "No sub-agents: review both axes yourself, Standards first and then Spec. The spec is the ticket below and the solution doc.",
+        "Report in the output schema, not as a Standards/Spec report: a hard standards breach or a spec requirement that is missing or wrong is blocking, as `file:line` and the problem. Smells and style are not blocking; mention the worst in `summary`.",
+        TRACKER,
+      ];
+    case "pr":
+      return [
+        "Write `body` with the template's sections: Summary (one small visual), Evidence, Merge Danger.",
+        `Read the change with \`git diff --merge-base ${base}\` and \`git status --short\`. For Evidence use the tests the factory ran and any screenshots named in the feedback; do not run the app.`,
+        "Do not add an attribution line; the factory adds its own footer.",
+      ];
+    default:
+      return [];
+  }
+}
+
+function howToWork(stage: AgentStage, task: Task, ctx: PhaseContext): string {
+  const files = PHASE_SKILLS[stage];
+  if (files.length === 0) return "";
+  const rules = overrides(stage, task, ctx);
+  return `\n## How to work\n\nRead these files with the Read tool before you start and follow them, except where the overrides below say otherwise. Do not invoke them as slash commands.\n\n${files.map((f) => `- \`${f}\``).join("\n")}\n\nOverrides for this factory (the headless rules win over these, and these win over the skills):\n\n${rules.map((r) => `- ${r}`).join("\n")}\n`;
+}
+
 const PROMPTS: Record<AgentStage, (task: Task, ctx: PhaseContext) => string> = {
   scoping: (task) => {
     const d = docPaths(task);
@@ -166,13 +246,13 @@ const PROMPTS: Record<AgentStage, (task: Task, ctx: PhaseContext) => string> = {
     return `# Phase: implement\n\nMake the locked tests pass and finish the task list in \`${d.tasks}\`. Run the tests, the type checker and the linter yourself as you go; the factory runs them again afterwards against the merge base.\n\nIf a locked test is wrong in a way no correct implementation can pass, describe each problem in \`testFixes\` and stop. List work for a later ticket in \`followUps\`.\n\n${ticket(task)}`;
   },
   reviewing: (task) =>
-    `# Phase: review\n\nYou can only read. Review the change against the base branch: run \`git diff\` with the merge base. Check correctness, integration risk and simplicity against the ticket and \`${docPaths(task).solution}\`.\n\nReturn \`approve\` with no blocking items, or \`request_changes\` with each blocking item as \`file:line\` and the problem. Style preferences are not blocking.\n\n${ticket(task)}`,
+    `# Phase: review\n\nYou can only read. Review the change against the base branch at its merge base (see How to work). Check correctness, integration risk and simplicity against the ticket and \`${docPaths(task).solution}\`.\n\nReturn \`approve\` with no blocking items, or \`request_changes\` with each blocking item as \`file:line\` and the problem. Style preferences are not blocking.\n\n${ticket(task)}`,
   browser_check: (task, ctx) => {
     const plan = ctx.browserPlan.map((p, i) => `${i + 1}. ${p.criterion}\n   Page: ${p.path}\n   Steps: ${p.steps}`).join("\n");
     return `# Phase: browser check\n\nThe app runs at ${ctx.browserUrl}. Check each acceptance criterion in the browser, following the plan. Explore only when a step fails.\n\nTake one screenshot per criterion and return its file name. Mark a criterion \`untestable\` when the local app lacks the role or data it needs, and name the test that covers it. Set \`blocked\` only when the app does not load or sign-in fails.\n\n## Plan\n\n${plan || "No plan: check the acceptance criteria in the solution doc."}\n\n${ticket(task)}`;
   },
   pr: (task) =>
-    `# Phase: pull request text\n\nWrite the pull request title and body for the change on this branch (read it with \`git diff\` against the merge base). Explain what changed and why, and how it was checked. Do not add an attribution line; the factory adds its own footer.\n\n${ticket(task)}`,
+    `# Phase: pull request text\n\nWrite the pull request title and body for the change on this branch (read it against the merge base, see How to work). Explain what changed and why, and how it was checked. Do not add an attribution line; the factory adds its own footer.\n\n${ticket(task)}`,
 };
 
 const TOOLS: Record<AgentStage, string[]> = {
@@ -186,7 +266,7 @@ const TOOLS: Record<AgentStage, string[]> = {
 };
 
 export function phaseCall(stage: AgentStage, task: Task, ctx: PhaseContext): ClaudeCall {
-  const prompt = PROMPTS[stage](task, ctx) + lockedBlock(stage === "implementing" ? ctx.lockedFiles : []) + feedbackBlock(ctx.feedback);
+  const prompt = PROMPTS[stage](task, ctx) + howToWork(stage, task, ctx) + lockedBlock(stage === "implementing" ? ctx.lockedFiles : []) + feedbackBlock(ctx.feedback);
   return {
     prompt,
     allowedTools: TOOLS[stage],

@@ -40,7 +40,7 @@ export interface EnvController {
 export type PrChecks = { state: "pass" | "fail" | "pending"; headSha: string; failures: string[] };
 
 export interface Effects {
-  claude(call: ClaudeCall, options: { cwd: string; runDir: string }): Promise<ClaudeResult>;
+  claude(call: ClaudeCall, options: { cwd: string; runDir: string; env?: Record<string, string> }): Promise<ClaudeResult>;
   createWorktree(task: Task): Promise<{ branch: string; worktree: string }>;
   fileExists(worktree: string, path: string): boolean;
   /** Changes since the merge base with the base branch. */
@@ -68,6 +68,8 @@ export interface OrchestratorConfig {
   envStartTimeoutMs: number;
   browserBaseUrl: string;
   browserMcp?: Record<string, unknown> | undefined;
+  /** The branch PRs target, named in the review and PR prompts (default "main"). */
+  baseBranch?: string;
   /** Time a PR stays open before the factory merges it, so a person watching can stop it. */
   mergeCooloffMs: number;
   /** Stop at the merge and escalate instead (FACTORY_DRY_RUN_MERGE). */
@@ -116,6 +118,8 @@ export class Orchestrator {
   /** One step of one task. Returns false when nothing was ready. */
   async tick(): Promise<boolean> {
     if (this.ticking) return false;
+    // The kill switch (AUTONOMOUS-OPERATION §6): a halted factory takes no steps.
+    if (await this.db.getHalt()) return false;
     this.ticking = true;
     try {
       const id = await this.nextTask();
@@ -221,6 +225,7 @@ export class Orchestrator {
       browserUrl: opts.browserUrl ?? this.config.browserBaseUrl,
       browserPlan: (context.browserPlan ?? []) as BrowserStep[],
       browserMcp: this.config.browserMcp,
+      baseBranch: this.config.baseBranch,
       settings,
     };
     let result: ClaudeResult;

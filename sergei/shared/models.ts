@@ -7,7 +7,7 @@
  */
 import { z } from "zod";
 
-export const PHASES = ["scoping", "design", "test_writing", "implementing", "reviewing", "browser_check", "pr", "decider", "retro"] as const;
+export const PHASES = ["planning", "scoping", "design", "test_writing", "implementing", "reviewing", "browser_check", "pr", "decider", "retro", "conductor"] as const;
 export type Phase = (typeof PHASES)[number];
 
 export const MODELS = {
@@ -21,6 +21,7 @@ export const MODELS = {
 export const KNOWN_MODELS: readonly string[] = Object.values(MODELS);
 
 export const PHASE_INFO: Record<Phase, { label: string; role: "judgement" | "building" }> = {
+  planning: { label: "Plan (PM)", role: "judgement" },
   scoping: { label: "Scope", role: "judgement" },
   design: { label: "Design", role: "judgement" },
   test_writing: { label: "Tests", role: "building" },
@@ -30,9 +31,11 @@ export const PHASE_INFO: Record<Phase, { label: string; role: "judgement" | "bui
   pr: { label: "PR text", role: "building" },
   decider: { label: "Decider", role: "judgement" },
   retro: { label: "Retro", role: "judgement" },
+  conductor: { label: "Conductor", role: "judgement" },
 };
 
 export const DEFAULT_PHASE_MODELS: Record<Phase, string> = {
+  planning: MODELS.fable,
   scoping: MODELS.fable,
   design: MODELS.fable,
   test_writing: MODELS.opus,
@@ -42,6 +45,7 @@ export const DEFAULT_PHASE_MODELS: Record<Phase, string> = {
   pr: MODELS.opus,
   decider: MODELS.fable,
   retro: MODELS.fable,
+  conductor: MODELS.fable,
 };
 
 export const ModelId = z.string().regex(/^claude-[a-z0-9.-]+$/, 'Model must be a Claude model id, e.g. "claude-opus-5-5"');

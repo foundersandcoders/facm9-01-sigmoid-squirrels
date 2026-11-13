@@ -188,6 +188,49 @@ describe("factory CLI", () => {
     expect(again.data.every((c) => c.status === "exists")).toBe(true);
   });
 
+  it("limits agents: one retry per escalation reason, two change requests per task", async () => {
+    const agent = { FACTORY_ACTOR: "agent:conductor" };
+    const task = await db.createTask({ title: "x", description: "" }, "escalated");
+    await db.updateTask(task.id, { context: { escalation: "The local app did not start", escalatedFrom: "browser_check" } });
+    expect((await cli(["approve", task.id, "--comment", "env blip"], agent)).code).toBe(EXIT.ok);
+    await db.moveTask(task.id, "browser_check", "escalated");
+    await db.updateTask(task.id, { context: { escalation: "The local app did not start" } });
+    const again = await json<{ error: string }>(["approve", task.id, "--comment", "again"], agent);
+    expect(again.code).toBe(EXIT.refused);
+    expect(again.data.error).toMatch(/already retried this escalation once/);
+    // A person can still retry, and a different reason gets its own retry.
+    await db.updateTask(task.id, { context: { escalation: "The gate failed 3 times" } });
+    expect((await cli(["approve", task.id, "--comment", "new reason"], agent)).code).toBe(EXIT.ok);
+
+    const other = await db.createTask({ title: "y", description: "" }, "escalated");
+    await db.updateTask(other.id, { context: { escalatedFrom: "implementing" } });
+    for (let i = 0; i < 2; i++) {
+      expect((await cli(["changes", other.id, "--comment", `fix ${i}`], agent)).code).toBe(EXIT.ok);
+      await db.moveTask(other.id, "implementing", "escalated");
+    }
+    expect((await cli(["changes", other.id, "--comment", "third"], agent)).code).toBe(EXIT.refused);
+    expect((await cli(["changes", other.id, "--comment", "a person"])).code).toBe(EXIT.ok);
+  });
+
+  it("halts: anyone may, only a person resumes; status shows it", async () => {
+    const agent = { FACTORY_ACTOR: "agent:conductor" };
+    expect((await cli(["halt"], agent)).code).toBe(EXIT.invalid);
+    expect((await cli(["halt", "--reason", "three escalations in a row"], agent)).code).toBe(EXIT.ok);
+    expect((await cli(["status"])).out).toMatch(/HALTED by agent:conductor: three escalations in a row/);
+    expect((await cli(["resume"], agent)).code).toBe(EXIT.refused);
+    expect((await cli(["resume"])).code).toBe(EXIT.ok);
+    expect(await db.getHalt()).toBeNull();
+    expect((await json<Array<{ message: string }>>(["notifications"])).data[0]!.message).toMatch(/Factory halted by agent:conductor/);
+  });
+
+  it("notifies a person about a task", async () => {
+    const task = await db.createTask({ title: "x", description: "" });
+    expect((await cli(["notify", "--task", task.id, "--message", "Touches payments: please decide"], { FACTORY_ACTOR: "agent:conductor" })).code).toBe(EXIT.ok);
+    expect((await cli(["notify", "--task", "nope", "--message", "m"])).code).toBe(EXIT.notFound);
+    const list = await json<Array<{ taskId: string; by: string; message: string }>>(["notifications"]);
+    expect(list.data[0]).toMatchObject({ taskId: task.id, by: "agent:conductor", message: "Touches payments: please decide" });
+  });
+
   it("status reports the loop and spend", async () => {
     const r = await json<{ loop: { available: boolean }; costUsd: number }>(["status"]);
     expect(r.data).toMatchObject({ loop: { available: false, running: false }, costUsd: 0 });

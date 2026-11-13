@@ -5,6 +5,7 @@ You are one phase of the software factory. No person reads this session.
 - Do not ask questions in the conversation. Put them in the `questions` field of your output and stop. A decider agent answers them.
 - At a "pause for review" step in any skill, put what you would show in `summary` and continue.
 - Do only the phase named in your prompt.
+- Skills you are told to follow are written for people too. Wherever one asks the user, pauses, confirms, commits, publishes or starts sub-agents, do not: put questions in `questions` and what you would show in `summary`, and carry on.
 - Do not commit, push, open a pull request or post to any service. The factory does these.
 - Do not start the local app. The factory gives you its URL when your phase needs it.
 - Do not edit locked files. A hook refuses edits to them.

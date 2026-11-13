@@ -11,6 +11,8 @@ import { createApp } from "./app";
 import { loadConfig } from "./config";
 import { createEffects } from "./effects";
 import { Orchestrator } from "./orchestrator";
+import { ghTracker, Planner } from "./planning/pm";
+import { Conductor } from "./conductor";
 import { FactoryDb } from "./db";
 import { TestRunner } from "./runner";
 
@@ -32,10 +34,32 @@ const policy = existsSync(policyFile) ? RiskPolicy.parse(JSON.parse(readFileSync
 // The orchestrator: on by default, the loop paused until started (dashboard switch or `factory start`).
 // It needs the risk policy, because the merge policy depends on it.
 let orchestrator: Orchestrator | undefined;
+let planner: Planner | undefined;
 const config = loadConfig();
 if (config.enabled && policy) {
   const effects = createEffects(config.effects);
-  orchestrator = new Orchestrator(db, effects, { ...config.orchestrator, policy });
+  orchestrator = new Orchestrator(db, effects, { ...config.orchestrator, policy, baseBranch: config.effects.base });
+  planner = new Planner(db, effects, ghTracker(config.effects.repo), {
+    projectDir: config.effects.projectDir,
+    base: config.effects.base,
+    maxAttempts: config.orchestrator.maxAttempts,
+    artifactRoot: config.orchestrator.artifactRoot,
+    dryRun: process.env.FACTORY_DRY_RUN_PLAN === "1",
+  });
+  // Intake issues are picked up while the loop runs (specs/factory-planning.md).
+  const intake = planner;
+  const loop = orchestrator;
+  setInterval(() => {
+    if (loop.running) intake.pollIntake().catch((error: unknown) => console.error("[factory] intake poll failed:", error));
+  }, Number(process.env.FACTORY_INTAKE_POLL_MS ?? 120_000)).unref();
+  // The conductor runs on a schedule while the loop runs (AUTONOMOUS-OPERATION §7). FACTORY_CONDUCTOR_MS=0 turns it off.
+  const conductorMs = Number(process.env.FACTORY_CONDUCTOR_MS ?? 600_000);
+  if (conductorMs > 0) {
+    const conductor = new Conductor(db, effects, { cwd: process.cwd(), artifactRoot: config.orchestrator.artifactRoot, apiUrl: `http://127.0.0.1:${port}` });
+    setInterval(() => {
+      if (loop.running) conductor.run().catch((error: unknown) => console.error("[factory] conductor failed:", error));
+    }, conductorMs).unref();
+  }
   // Restart safety (v2 §5.5): an environment lease left by a stopped server is freed, and its process group stopped.
   const lease = await db.getLease("env");
   if (lease) {
@@ -50,7 +74,7 @@ if (config.enabled && policy) {
 } else if (config.enabled) {
   console.log("orchestrator off: no risk policy loaded (FACTORY_POLICY)");
 }
-const app = createApp(db, { runner, policy, orchestrator });
+const app = createApp(db, { runner, policy, orchestrator, planner });
 app.use("/artifacts/*", serveStatic({ root: artifactDir, rewriteRequestPath: (p) => p.replace(/^\/artifacts/, "") }));
 
 // Loopback only: the API has no auth of its own; reach it through the Vite proxy.

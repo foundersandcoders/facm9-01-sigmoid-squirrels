@@ -150,7 +150,7 @@ describe("models", () => {
   it("default per phase: Fable judges, Opus builds; a task can override phases at creation", async () => {
     const defaults = (await (await app.request("/api/models")).json()) as { phaseModels: Record<string, string> };
     expect(defaults.phaseModels).toEqual({
-      scoping: "claude-fable-5-2", design: "claude-fable-5-2", reviewing: "claude-fable-5-2", decider: "claude-fable-5-2", retro: "claude-fable-5-2",
+      planning: "claude-fable-5-2", scoping: "claude-fable-5-2", design: "claude-fable-5-2", reviewing: "claude-fable-5-2", decider: "claude-fable-5-2", retro: "claude-fable-5-2", conductor: "claude-fable-5-2",
       test_writing: "claude-opus-5-5", implementing: "claude-opus-5-5", browser_check: "claude-opus-5-5", pr: "claude-opus-5-5",
     });
     const b = (await (await post("/api/tasks", { title: "B", phaseModels: { implementing: "claude-sonnet-5-5" } })).json()) as Task;

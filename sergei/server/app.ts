@@ -1,16 +1,17 @@
 /** HTTP API for the dashboard (and, later, the orchestrator). Pure: no filesystem or ports, so it's testable in-process. */
 import { Hono } from "hono";
-import { ArtifactInput, CreateTaskInput, FeedbackInput, SetDefaultModelsInput, SetModelsInput, StartRunInput, type RunDetail } from "../shared/api";
-import { ACTOR_HEADER, ActorSchema, type Actor } from "../shared/actor";
+import { ArtifactInput, CreateTaskInput, FeedbackInput, SetDefaultModelsInput, SetModelsInput, StartPlanInput, StartRunInput, type RunDetail } from "../shared/api";
+import { ACTOR_HEADER, ActorSchema, isAgent, type Actor } from "../shared/actor";
 import type { RiskPolicy } from "../shared/risk";
 import { afterDecision, statusLabel } from "../shared/lifecycle";
 import { DuplicateTicketError, UnknownBlockerError, type FactoryDb } from "./db";
 import type { Orchestrator } from "./orchestrator";
+import type { Planner } from "./planning/pm";
 import { RunBusyError, type TestRunner } from "./runner";
 
 /** `orchestrator` is optional: without it the API still serves tasks, and the loop routes answer 503. */
-export function createApp(db: FactoryDb, opts: { runner?: TestRunner; policy?: RiskPolicy; orchestrator?: Orchestrator } = {}) {
-  const { runner, policy, orchestrator } = opts;
+export function createApp(db: FactoryDb, opts: { runner?: TestRunner; policy?: RiskPolicy; orchestrator?: Orchestrator; planner?: Planner } = {}) {
+  const { runner, policy, orchestrator, planner } = opts;
   const app = new Hono<{ Variables: { actor: Actor } }>();
 
   app.onError((err, c) => {
@@ -77,6 +78,57 @@ export function createApp(db: FactoryDb, opts: { runner?: TestRunner; policy?: R
     return c.json({ available: true, running: orchestrator.running });
   });
 
+  /* ---------------------------- Control: halt and notify ---------------------------- */
+
+  app.get("/api/control", async (c) => c.json({ halt: await db.getHalt() }));
+
+  /** `{ halted: true, reason }` stops the loop; only a person may lift it. */
+  app.put("/api/control", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { halted?: unknown; reason?: unknown } | null;
+    if (typeof body?.halted !== "boolean") return c.json({ error: "halted must be true or false" }, 400);
+    const actor = c.get("actor");
+    if (body.halted) {
+      if (typeof body.reason !== "string" || !body.reason.trim()) return c.json({ error: "A halt needs a reason" }, 400);
+      await db.setHalt({ reason: body.reason.trim(), by: actor });
+      await db.addNotification(`Factory halted by ${actor}: ${body.reason.trim()}`, null, actor);
+    } else {
+      if (isAgent(actor)) return c.json({ error: `${actor} may not lift a halt; only a person can` }, 403);
+      await db.setHalt(null);
+    }
+    return c.json({ halt: await db.getHalt() });
+  });
+
+  app.get("/api/notifications", async (c) => c.json(await db.listNotifications()));
+
+  app.post("/api/notifications", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { message?: unknown; taskId?: unknown } | null;
+    if (typeof body?.message !== "string" || !body.message.trim()) return c.json({ error: "A notification needs a message" }, 400);
+    const taskId = typeof body.taskId === "string" ? body.taskId : null;
+    if (taskId && !(await db.getTask(taskId))) return c.json({ error: "Task not found" }, 404);
+    await db.addNotification(body.message.trim().slice(0, 2000), taskId, c.get("actor"));
+    console.log(`[factory] notification${taskId ? ` (task ${taskId})` : ""}: ${body.message.trim()}`);
+    return c.json({ ok: true }, 201);
+  });
+
+  /* ---------------------------- Plans (the PM agent) ---------------------------- */
+
+  app.get("/api/plans", async (c) => c.json(await db.listPlans()));
+
+  app.get("/api/plans/:id", async (c) => {
+    const plan = await db.getPlan(c.req.param("id"));
+    if (!plan) return c.json({ error: "Plan not found" }, 404);
+    return c.json({ plan, runs: await db.listAgentRuns(plan.id) });
+  });
+
+  /** Start a PM run on an intake issue or a draft spec. Returns at once; the plan runs in the background. */
+  app.post("/api/plans", async (c) => {
+    if (!planner) return c.json({ error: "The planner is not configured on this server" }, 503);
+    const parsed = StartPlanInput.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid input" }, 400);
+    const id = await planner.start(parsed.data.source, c.get("actor"));
+    return c.json({ id, status: "running" }, 202);
+  });
+
   /** Run one step of this task now, beside the loop. Returns at once; the step runs in the background. */
   app.post("/api/tasks/:id/step", async (c) => {
     if (!orchestrator) return c.json({ error: "The orchestrator is not configured on this server" }, 503);
@@ -108,6 +160,14 @@ export function createApp(db: FactoryDb, opts: { runner?: TestRunner; policy?: R
     const artifactId = parsed.data.artifactId ?? null;
     if (artifactId && !(await db.artifactBelongsTo(artifactId, task.id))) {
       return c.json({ error: "Screenshot does not belong to this task" }, 400);
+    }
+    // Limits on agents (AUTONOMOUS-OPERATION §4): one retry per escalation reason, two change requests per task.
+    const actor = c.get("actor");
+    if (isAgent(actor) && decision === "approve" && (await db.countDecisions(task.id, actor, "approve", task.context.escalation ?? "")) >= 1) {
+      return c.json({ error: `${actor} already retried this escalation once; a person must decide now` }, 403);
+    }
+    if (isAgent(actor) && decision === "request_changes" && (await db.countDecisions(task.id, actor, "request_changes")) >= 2) {
+      return c.json({ error: `${actor} already requested changes twice on this task; a person must decide now` }, 403);
     }
     const next = afterDecision(task.status, decision, task.context.escalatedFrom ?? null);
     if (!next) {

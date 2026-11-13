@@ -513,6 +513,15 @@ describe("failures and the loop", () => {
     expect(await db.taskQueue(["backlog"])).not.toContain(waiting.id);
   });
 
+  it("takes no steps while halted", async () => {
+    const task = await newTask();
+    await db.setHalt({ reason: "kill switch test", by: "human" });
+    expect(await orch.tick()).toBe(false);
+    expect((await get(task.id)).status).toBe("backlog");
+    await db.setHalt(null);
+    expect(await orch.tick()).toBe(true);
+  });
+
   it("does not touch escalated or done tasks", async () => {
     await newTask();
     const stuck = await db.createTask({ title: "x", description: "" }, "escalated");

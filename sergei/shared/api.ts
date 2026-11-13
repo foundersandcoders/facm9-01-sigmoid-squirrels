@@ -105,6 +105,29 @@ export interface Task extends TaskSummary {
 
 export type AgentRunStatus = "running" | "passed" | "failed" | "error";
 
+/** A PM run: an idea (intake issue or draft spec) becoming a spec, issues and tasks (specs/factory-planning.md). */
+export const StartPlanInput = z.object({
+  source: z.string().trim().regex(/^(#\d+|specs\/[\w./-]+\.md)$/, 'Source must be an issue like "#12" or a spec path like "specs/x.md"'),
+});
+
+export interface Plan {
+  id: string;
+  source: string;
+  status: "running" | "filed" | "dry_run" | "escalated" | "failed";
+  specPath: string | null;
+  attempts: number;
+  output: unknown;
+  checks: { ok: boolean; failures: string[] } | null;
+  filing: { parent: number | null; tickets: Record<string, number>; created: string[]; updated: string[]; removed: string[] } | null;
+  prNumber: number | null;
+  /** Factory task id per ticket key. */
+  tasks: Record<string, string>;
+  error: string | null;
+  by: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 /** One agent run or factory check (gate, red check, publish, merge) for a task. */
 export interface AgentRun {
   id: string;

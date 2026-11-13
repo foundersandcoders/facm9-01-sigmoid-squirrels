@@ -7,6 +7,7 @@ import { DuckDBInstance, type DuckDBConnection } from "@duckdb/node-api";
 import type {
   AgentRun,
   AgentRunStatus,
+  Plan,
   Artifact,
   ArtifactInput,
   Feedback,
@@ -89,6 +90,22 @@ CREATE TABLE IF NOT EXISTS task_deps (
   blocked_by VARCHAR NOT NULL,
   until VARCHAR NOT NULL DEFAULT 'merged',
   PRIMARY KEY (task_id, blocked_by)
+);
+CREATE TABLE IF NOT EXISTS plans (
+  id VARCHAR PRIMARY KEY,
+  source VARCHAR NOT NULL,
+  status VARCHAR NOT NULL,
+  spec_path VARCHAR,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  output JSON,
+  checks JSON,
+  filing JSON,
+  pr_number INTEGER,
+  tasks JSON,
+  error VARCHAR,
+  created_by VARCHAR NOT NULL DEFAULT 'human',
+  created_at TIMESTAMP NOT NULL DEFAULT now(),
+  updated_at TIMESTAMP NOT NULL DEFAULT now()
 );
 CREATE TABLE IF NOT EXISTS settings (
   key VARCHAR PRIMARY KEY,
@@ -305,6 +322,40 @@ export class FactoryDb {
     return this.getTask(taskId);
   }
 
+  /** The kill switch: set by a person or an agent, lifted only by a person (the API enforces who). */
+  async getHalt(): Promise<{ reason: string; by: string; at: string } | null> {
+    const [row] = await this.all("SELECT value FROM settings WHERE key = 'halt'");
+    const value = parseJson(row?.value);
+    return typeof value.reason === "string" ? (value as { reason: string; by: string; at: string }) : null;
+  }
+
+  async setHalt(halt: { reason: string; by: string } | null): Promise<void> {
+    if (!halt) return void (await this.exec("DELETE FROM settings WHERE key = 'halt'"));
+    const value = JSON.stringify({ ...halt, at: new Date().toISOString().slice(0, 19) });
+    await this.exec("INSERT INTO settings (key, value) VALUES ('halt', $1) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [value]);
+  }
+
+  /** A message for a person (AUTONOMOUS-OPERATION §3: factory notify). Stored as an event; `taskId` null for the factory. */
+  async addNotification(message: string, taskId: string | null, by: string): Promise<void> {
+    await this.exec("INSERT INTO events (task_id, type, payload) VALUES ($1, 'notification', $2)", [taskId, JSON.stringify({ message, by })]);
+  }
+
+  async listNotifications(limit = 50): Promise<Array<{ id: number; taskId: string | null; message: string; by: string; ts: string }>> {
+    const rows = await this.all(
+      `SELECT id::INTEGER AS id, task_id, payload, strftime(ts, '%Y-%m-%dT%H:%M:%S') AS ts FROM events WHERE type = 'notification' ORDER BY id DESC LIMIT ${Math.max(1, Math.floor(limit))}`,
+    );
+    return rows.map((r) => {
+      const p = parseJson(r.payload);
+      return { id: Number(r.id), taskId: r.task_id == null ? null : String(r.task_id), message: String(p.message ?? ""), by: String(p.by ?? ""), ts: String(r.ts) };
+    });
+  }
+
+  /** How often an actor already took a decision on a task: for the conductor's limits. `escalation`: only for this reason. */
+  async countDecisions(taskId: string, by: string, decision: Decision, escalation?: string): Promise<number> {
+    const rows = await this.all("SELECT payload FROM events WHERE task_id = $1 AND type = 'human_feedback'", [taskId]);
+    return rows.map((r) => parseJson(r.payload)).filter((p) => p.by === by && p.decision === decision && (escalation === undefined || p.escalation === escalation)).length;
+  }
+
   /** The factory's default model per phase (saved; the shipped defaults fill any phase not saved). */
   async getDefaultModels(): Promise<Record<Phase, string>> {
     const [row] = await this.all("SELECT value FROM settings WHERE key = 'phase_models'");
@@ -396,7 +447,7 @@ export class FactoryDb {
       await this.exec("INSERT INTO feedback (id, task_id, decision, comment, artifact_id) VALUES ($1, $2, $3, $4, $5)", [
         id, task.id, input.decision, input.comment, input.artifactId,
       ]);
-      await this.event(task.id, "human_feedback", { feedbackId: id, decision: input.decision, artifactId: input.artifactId, by });
+      await this.event(task.id, "human_feedback", { feedbackId: id, decision: input.decision, artifactId: input.artifactId, escalation: task.context.escalation ?? null, by });
       if (nextStatus !== task.status) {
         const context = mergeContext(task.context, {
           deciderUsed: [],
@@ -456,6 +507,46 @@ export class FactoryDb {
 
   async hasRunningAgentRun(taskId: string): Promise<boolean> {
     return (await this.all("SELECT 1 FROM agent_runs WHERE task_id = $1 AND status = 'running'", [taskId])).length > 0;
+  }
+
+  /* ------------------------------ Plans ------------------------------ */
+
+  async createPlan(source: string, by = "human"): Promise<Plan> {
+    const id = crypto.randomUUID();
+    await this.exec("INSERT INTO plans (id, source, status, created_by) VALUES ($1, $2, 'running', $3)", [id, source, by]);
+    return (await this.getPlan(id))!;
+  }
+
+  async getPlan(id: string): Promise<Plan | null> {
+    const [row] = await this.all(`SELECT * ${PLAN_TIMES} FROM plans WHERE id = $1`, [id]);
+    return row ? toPlan(row) : null;
+  }
+
+  async listPlans(limit = 50): Promise<Plan[]> {
+    return (await this.all(`SELECT * ${PLAN_TIMES} FROM plans ORDER BY created_at DESC, id LIMIT ${Math.max(1, Math.floor(limit))}`)).map(toPlan);
+  }
+
+  async updatePlan(
+    id: string,
+    patch: { status?: Plan["status"]; specPath?: string | null; attempts?: number; output?: unknown; checks?: unknown; filing?: unknown; prNumber?: number; tasks?: Record<string, string>; error?: string | null },
+  ): Promise<void> {
+    const sets: string[] = ["updated_at = now()"];
+    const params: Param[] = [];
+    const set = (column: string, value: Param) => {
+      params.push(value);
+      sets.push(`${column} = $${params.length}`);
+    };
+    if (patch.status !== undefined) set("status", patch.status);
+    if (patch.specPath !== undefined) set("spec_path", patch.specPath);
+    if (patch.attempts !== undefined) set("attempts", patch.attempts);
+    if (patch.output !== undefined) set("output", JSON.stringify(patch.output));
+    if (patch.checks !== undefined) set("checks", JSON.stringify(patch.checks));
+    if (patch.filing !== undefined) set("filing", JSON.stringify(patch.filing));
+    if (patch.prNumber !== undefined) set("pr_number", patch.prNumber);
+    if (patch.tasks !== undefined) set("tasks", JSON.stringify(patch.tasks));
+    if (patch.error !== undefined) set("error", patch.error);
+    params.push(id);
+    await this.exec(`UPDATE plans SET ${sets.join(", ")} WHERE id = $${params.length}`, params);
   }
 
   /* ------------------------------ Leases ------------------------------ */
@@ -544,6 +635,31 @@ const DEPS_COLUMNS = `
   coalesce((SELECT list(d.blocked_by ORDER BY d.blocked_by) FROM task_deps d WHERE d.task_id = t.id), []::VARCHAR[]) AS blocked_by,
   (t.status NOT IN ('done', 'escalated') AND NOT EXISTS (
     SELECT 1 FROM task_deps d JOIN tasks b ON b.id = d.blocked_by WHERE d.task_id = t.id AND b.status <> 'done')) AS ready`;
+
+const PLAN_TIMES = "REPLACE (strftime(created_at, '%Y-%m-%dT%H:%M:%S') AS created_at, strftime(updated_at, '%Y-%m-%dT%H:%M:%S') AS updated_at)";
+
+function jsonOrNull(value: unknown): unknown {
+  return typeof value === "string" ? (JSON.parse(value) as unknown) : null;
+}
+
+function toPlan(r: Row): Plan {
+  return {
+    id: String(r.id),
+    source: String(r.source),
+    status: r.status as Plan["status"],
+    specPath: r.spec_path == null ? null : String(r.spec_path),
+    attempts: Number(r.attempts ?? 0),
+    output: jsonOrNull(r.output),
+    checks: jsonOrNull(r.checks) as Plan["checks"],
+    filing: jsonOrNull(r.filing) as Plan["filing"],
+    prNumber: r.pr_number == null ? null : Number(r.pr_number),
+    tasks: (jsonOrNull(r.tasks) as Plan["tasks"] | null) ?? {},
+    error: r.error == null ? null : String(r.error),
+    by: String(r.created_by),
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  };
+}
 
 const RUN_TIMES = "REPLACE (strftime(started_at, '%Y-%m-%dT%H:%M:%S') AS started_at, strftime(ended_at, '%Y-%m-%dT%H:%M:%S') AS ended_at)";
 

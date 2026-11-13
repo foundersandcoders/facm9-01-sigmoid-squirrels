@@ -56,6 +56,9 @@ type Flags = {
   phase?: string[];
   clear?: string[];
   comment?: string;
+  reason?: string;
+  message?: string;
+  task?: string;
   status?: string;
 };
 
@@ -125,10 +128,11 @@ export const COMMANDS: Record<string, Command> = {
       for (const t of tasks) byStatus[t.status] = (byStatus[t.status] ?? 0) + 1;
       const waiting = tasks.filter((t) => AWAITING_HUMAN.has(t.status)).length;
       const loop = await api<{ available: boolean; running: boolean }>("GET", "/api/orchestrator");
+      const { halt } = await api<{ halt: { reason: string; by: string } | null }>("GET", "/api/control");
       const costUsd = tasks.reduce((n, t) => n + t.costUsd, 0);
-      const data = { ok: true, loop, tasks: tasks.length, waiting, costUsd, byStatus };
+      const data = { ok: true, loop, halt, tasks: tasks.length, waiting, costUsd, byStatus };
       const counts = Object.entries(byStatus).map(([s, n]) => `${s}: ${n}`).join(", ");
-      const loopText = loop.available ? (loop.running ? "loop running" : "loop stopped") : "no orchestrator";
+      const loopText = halt ? `HALTED by ${halt.by}: ${halt.reason}` : loop.available ? (loop.running ? "loop running" : "loop stopped") : "no orchestrator";
       return { data, text: `factory API up, ${loopText}. ${tasks.length} task(s), ${waiting} escalated, $${costUsd.toFixed(2)} spent.${counts ? `\n${counts}` : ""}` };
     },
   },
@@ -225,6 +229,43 @@ export const COMMANDS: Record<string, Command> = {
       return { data: res, text: modelsText(res.phaseModels) };
     },
   },
+  plan: {
+    usage: "plan <#issue | specs/file.md>",
+    summary: "Start the PM agent on an idea: it writes a spec and tickets, files them as issues and creates the tasks",
+    args: 1,
+    run: async ({ api, args }) => {
+      const res = await api<{ id: string }>("POST", "/api/plans", { source: args[0] });
+      return { data: res, text: `plan ${res.id} running (factory plans, factory plan-show ${res.id})` };
+    },
+  },
+  plans: {
+    usage: "plans",
+    summary: "PM runs, newest first",
+    args: 0,
+    run: async ({ api }) => {
+      const plans = await api<Array<{ id: string; source: string; status: string; specPath: string | null; prNumber: number | null; error: string | null }>>("GET", "/api/plans");
+      const text = plans.length
+        ? table([["ID", "SOURCE", "STATUS", "SPEC", "PR", "ERROR"], ...plans.map((p) => [p.id, p.source, p.status, p.specPath ?? "-", p.prNumber ? `#${p.prNumber}` : "-", (p.error ?? "").slice(0, 60)])])
+        : "No plans.";
+      return { data: plans, text };
+    },
+  },
+  "plan-show": {
+    usage: "plan-show <plan>",
+    summary: "One PM run: checks, filed issues, tasks and its agent runs",
+    args: 1,
+    run: async ({ api, args }) => {
+      const d = await api<{ plan: Record<string, unknown> & { checks: { failures: string[] } | null; filing: { parent: number | null; tickets: Record<string, number> } | null; tasks: Record<string, string> } }>("GET", `/api/plans/${enc(args[0]!)}`);
+      const p = d.plan;
+      const lines = [
+        `${String(p.id)}  ${String(p.source)}  ${String(p.status)}`,
+        ...(p.error ? [`Error: ${String(p.error)}`] : []),
+        ...(p.checks?.failures.length ? ["Check failures:", ...p.checks.failures.map((f) => `  - ${f}`)] : []),
+        ...(p.filing ? [`Parent issue #${p.filing.parent}`, ...Object.entries(p.filing.tickets).map(([k, n]) => `  ${k}  #${n}  task ${p.tasks[k] ?? "-"}`)] : []),
+      ];
+      return { data: d, text: lines.join("\n") };
+    },
+  },
   "load-plan": {
     usage: "load-plan <tickets.json>",
     summary: "Create a task for every filed ticket in a plan file, in dependency order, with its blockers",
@@ -258,6 +299,42 @@ export const COMMANDS: Record<string, Command> = {
       }
       const text = created.map((c) => `${c.key}  ${c.ticket}  ${c.status === "created" ? `created ${c.id}` : "already a task"}`).join("\n");
       return { data: created, text };
+    },
+  },
+  halt: {
+    usage: "halt --reason <text>",
+    summary: "Kill switch: stop the loop and the conductor (only a person can resume)",
+    args: 0,
+    run: async ({ api, flags }) => {
+      const res = await api<{ halt: unknown }>("PUT", "/api/control", { halted: true, reason: need(flags.reason, "reason") });
+      return { data: res, text: "factory halted" };
+    },
+  },
+  resume: {
+    usage: "resume",
+    summary: "Lift a halt (a person only)",
+    args: 0,
+    run: async ({ api }) => {
+      const res = await api<{ halt: unknown }>("PUT", "/api/control", { halted: false });
+      return { data: res, text: "factory resumed" };
+    },
+  },
+  notify: {
+    usage: "notify --message <text> [--task <task>]",
+    summary: "Hand something to a person",
+    args: 0,
+    run: async ({ api, flags }) => {
+      const res = await api<{ ok: boolean }>("POST", "/api/notifications", { message: need(flags.message, "message"), ...(flags.task ? { taskId: flags.task } : {}) });
+      return { data: res, text: "notified" };
+    },
+  },
+  notifications: {
+    usage: "notifications",
+    summary: "Messages for people, newest first",
+    args: 0,
+    run: async ({ api }) => {
+      const list = await api<Array<{ ts: string; by: string; taskId: string | null; message: string }>>("GET", "/api/notifications");
+      return { data: list, text: list.length ? list.map((n) => `${n.ts}  ${n.by}${n.taskId ? `  task ${n.taskId}` : ""}  ${n.message}`).join("\n") : "No notifications." };
     },
   },
   step: {
@@ -369,6 +446,9 @@ function parse(argv: string[]): { positionals: string[]; flags: Flags } {
         phase: { type: "string", multiple: true },
         clear: { type: "string", multiple: true },
         comment: { type: "string" },
+        reason: { type: "string" },
+        message: { type: "string" },
+        task: { type: "string" },
         status: { type: "string" },
       },
     });
