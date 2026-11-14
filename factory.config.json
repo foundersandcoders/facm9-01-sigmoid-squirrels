@@ -5,9 +5,9 @@
   "commands": {
     "install": "pnpm install --frozen-lockfile --prefer-offline --config.strict-dep-builds=false",
     "sync": "pnpm install --no-frozen-lockfile --prefer-offline --config.strict-dep-builds=false",
-    "lint": "pnpm exec oxlint --deny-warnings",
-    "typecheck": "pnpm exec tsc --noEmit --pretty false",
-    "test": "pnpm exec vitest run",
+    "lint": "pnpm lint",
+    "typecheck": "pnpm typecheck",
+    "test": "pnpm test",
     "testRunner": "vitest"
   },
   "app": {
