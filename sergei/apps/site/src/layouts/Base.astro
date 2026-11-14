@@ -1,0 +1,51 @@
+---
+import { loadRegion } from "../lib/region";
+
+interface Props {
+  title?: string;
+}
+
+const region = loadRegion();
+const { title = region.name } = Astro.props;
+---
+
+<!doctype html>
+<html lang={region.locale}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <style is:global>
+      body {
+        font-family: system-ui, sans-serif;
+        line-height: 1.5;
+        margin: 0 auto;
+        max-width: 42rem;
+        padding: 0 1rem 2rem;
+      }
+      header {
+        border-bottom: 1px solid #ccc;
+        padding: 1rem 0;
+      }
+      header a {
+        color: inherit;
+        font-size: 1.5rem;
+        font-weight: bold;
+        text-decoration: none;
+      }
+      ul {
+        list-style: none;
+        padding: 0;
+      }
+      li {
+        margin-bottom: 1rem;
+      }
+    </style>
+  </head>
+  <body>
+    <header><a href="/" data-testid="region-name">{region.name}</a></header>
+    <main>
+      <slot />
+    </main>
+  </body>
+</html>

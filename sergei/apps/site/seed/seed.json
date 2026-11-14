@@ -1,0 +1,200 @@
+{
+  "version": "1",
+  "meta": {
+    "name": "Regional site",
+    "description": "Events and news collections with invented sample entries"
+  },
+  "collections": [
+    {
+      "slug": "events",
+      "label": "Events",
+      "labelSingular": "Event",
+      "supports": ["drafts", "revisions"],
+      "fields": [
+        { "slug": "title", "label": "Title", "type": "string", "required": true },
+        { "slug": "summary", "label": "Summary", "type": "text" },
+        { "slug": "body", "label": "Body", "type": "portableText" },
+        { "slug": "starts_at", "label": "Start", "type": "datetime", "required": true },
+        { "slug": "ends_at", "label": "End", "type": "datetime" },
+        { "slug": "all_day", "label": "All day", "type": "boolean" },
+        { "slug": "venue_name", "label": "Venue name", "type": "string" },
+        { "slug": "venue_address", "label": "Address", "type": "text" },
+        { "slug": "price", "label": "Price", "type": "string" },
+        { "slug": "booking_url", "label": "Booking link", "type": "string" },
+        { "slug": "sources", "label": "Sources", "type": "json" }
+      ]
+    },
+    {
+      "slug": "news",
+      "label": "News",
+      "labelSingular": "News item",
+      "supports": ["drafts", "revisions"],
+      "fields": [
+        { "slug": "title", "label": "Title", "type": "string", "required": true },
+        { "slug": "summary", "label": "Summary", "type": "text" },
+        { "slug": "body", "label": "Body", "type": "portableText" },
+        { "slug": "happened_at", "label": "Happened at", "type": "datetime" },
+        { "slug": "sources", "label": "Sources", "type": "json" }
+      ]
+    }
+  ],
+  "taxonomies": [
+    {
+      "name": "category",
+      "label": "Categories",
+      "labelSingular": "Category",
+      "hierarchical": true,
+      "collections": ["events", "news"],
+      "terms": [
+        { "slug": "music", "label": "Music" },
+        { "slug": "community", "label": "Community" },
+        { "slug": "transport", "label": "Transport" }
+      ]
+    },
+    {
+      "name": "tag",
+      "label": "Tags",
+      "labelSingular": "Tag",
+      "hierarchical": false,
+      "collections": ["events", "news"],
+      "terms": [
+        { "slug": "free", "label": "Free" },
+        { "slug": "family", "label": "Family" },
+        { "slug": "outdoors", "label": "Outdoors" }
+      ]
+    }
+  ],
+  "content": {
+    "events": [
+      {
+        "id": "sample-event-1",
+        "slug": "sample-midnight-lantern-walk",
+        "status": "published",
+        "data": {
+          "title": "Sample: midnight lantern walk",
+          "summary": "An invented late-night walk along the river with paper lanterns.",
+          "starts_at": "2027-06-25T23:30:00Z",
+          "ends_at": "2027-06-26T01:00:00Z",
+          "all_day": false,
+          "venue_name": "Sample Riverside Steps",
+          "venue_address": "1 Sample Quay",
+          "price": "Free",
+          "booking_url": "https://example.org/sample/lantern-walk",
+          "sources": [
+            {
+              "url": "https://example.org/sample/lantern-walk",
+              "title": "Sample: lantern walk listing",
+              "publisher": "Example Listings",
+              "retrieved_at": "2027-05-01T09:00:00Z",
+              "excerpt": "A sample listing for an invented lantern walk."
+            }
+          ]
+        },
+        "taxonomies": { "category": ["community"], "tag": ["free", "outdoors"] }
+      },
+      {
+        "id": "sample-event-2",
+        "slug": "sample-summer-fair",
+        "status": "published",
+        "data": {
+          "title": "Sample: summer fair",
+          "summary": "An invented day of stalls, games and food on the green.",
+          "starts_at": "2027-07-10T00:00:00Z",
+          "all_day": true,
+          "venue_name": "Sample Village Green",
+          "price": "Free",
+          "sources": [
+            {
+              "url": "https://example.org/sample/summer-fair",
+              "title": "Sample: summer fair announcement",
+              "publisher": "Example Parish News",
+              "retrieved_at": "2027-05-02T09:00:00Z",
+              "excerpt": "A sample announcement for an invented summer fair."
+            }
+          ]
+        },
+        "taxonomies": { "category": ["community"], "tag": ["family"] }
+      },
+      {
+        "id": "sample-event-3",
+        "slug": "sample-brass-band-concert",
+        "status": "published",
+        "data": {
+          "title": "Sample: brass band concert",
+          "summary": "An invented evening concert by a local brass band.",
+          "starts_at": "2027-08-14T18:00:00Z",
+          "ends_at": "2027-08-14T20:00:00Z",
+          "all_day": false,
+          "venue_name": "Sample Bandstand",
+          "venue_address": "Sample Park",
+          "price": "5–10 GBP",
+          "booking_url": "https://example.org/sample/brass-band",
+          "sources": [
+            {
+              "url": "https://example.org/sample/brass-band",
+              "title": "Sample: brass band concert listing",
+              "publisher": "Example Listings",
+              "retrieved_at": "2027-05-03T09:00:00Z",
+              "excerpt": "A sample listing for an invented brass band concert."
+            }
+          ]
+        },
+        "taxonomies": { "category": ["music"], "tag": ["outdoors"] }
+      },
+      {
+        "id": "sample-event-draft",
+        "slug": "sample-unpublished-event",
+        "status": "draft",
+        "data": {
+          "title": "Sample: unpublished event (must not appear)",
+          "summary": "This invented draft proves unpublished entries stay off the home page.",
+          "starts_at": "2027-07-01T10:00:00Z",
+          "venue_name": "Sample Hall"
+        },
+        "taxonomies": { "category": ["community"] }
+      }
+    ],
+    "news": [
+      {
+        "id": "sample-news-1",
+        "slug": "sample-new-bus-route",
+        "status": "published",
+        "data": {
+          "title": "Sample: new bus route announced",
+          "summary": "An invented bus route will link the station and the market square.",
+          "happened_at": "2027-05-20T08:00:00Z",
+          "sources": [
+            {
+              "url": "https://example.org/sample/bus-route",
+              "title": "Sample: bus route press release",
+              "publisher": "Example Transport",
+              "retrieved_at": "2027-05-20T12:00:00Z",
+              "excerpt": "A sample press release about an invented bus route."
+            }
+          ]
+        },
+        "taxonomies": { "category": ["transport"], "tag": ["family"] }
+      },
+      {
+        "id": "sample-news-2",
+        "slug": "sample-library-reopens",
+        "status": "published",
+        "data": {
+          "title": "Sample: library reopens after repairs",
+          "summary": "An invented library reopens with longer opening hours.",
+          "happened_at": "2027-04-12T09:30:00Z",
+          "sources": [
+            {
+              "url": "https://example.org/sample/library",
+              "title": "Sample: library reopening notice",
+              "publisher": "Example Council",
+              "retrieved_at": "2027-04-12T15:00:00Z",
+              "excerpt": "A sample notice about an invented library reopening."
+            }
+          ]
+        },
+        "taxonomies": { "category": ["community"], "tag": ["free"] }
+      }
+    ]
+  }
+}

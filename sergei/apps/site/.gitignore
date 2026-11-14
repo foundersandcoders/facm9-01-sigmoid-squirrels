@@ -1,0 +1,8 @@
+data/
+# CLI default paths, in case emdash is run by hand without --database / --uploads-dir
+data.db
+data.db-*
+uploads/
+.astro/
+dist/
+node_modules/

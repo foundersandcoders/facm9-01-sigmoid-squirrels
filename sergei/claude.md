@@ -13,6 +13,7 @@ pnpm lint         # oxlint --deny-warnings
 pnpm typecheck    # tsc --noEmit
 pnpm test         # vitest (jsdom): verification matrix + unit tests
 pnpm e2e          # playwright (headless chromium); screenshots land in artifacts/screenshots/
+pnpm site:dev     # the site (EmDash + Astro) on http://localhost:$SITE_PORT, default 4321; creates and seeds its database on first run
 bin/factory help  # the factory CLI (talks to the API on FACTORY_URL); add --json for machine output
 ```
 
@@ -24,6 +25,7 @@ The factory runs with no human input and never merges (`docs/INTERFACE.md` is th
 - `server/`: factory API. `db.ts` is the only code that writes DuckDB. `app.ts` holds the routes (tested in-process with `:memory:`).
 - `src/dashboard/`: humans give tasks, review screenshots and send feedback. Components are verifiable units; pages do data fetching.
 - `src/verify/`: the runtime verification framework and the specs for each unit.
+- `apps/site/`: the regional site. Logic lives in `src/lib/*.ts` (under the gate); `.astro` files only place values.
 
 ## Rules
 
