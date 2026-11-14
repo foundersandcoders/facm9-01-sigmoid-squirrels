@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -128,6 +128,33 @@ describe("git and the gate, against a real repository", () => {
     ]);
   });
 
+  it("lets one task at a time use the merge-base checkout", async () => {
+    const fx = createEffects(config);
+    const { worktree } = await fx.createWorktree(task);
+    const log: string[] = [];
+    const use = (name: string) =>
+      fx.withBaseCheckout(worktree, async () => {
+        log.push(`start ${name}`);
+        await new Promise((r) => setTimeout(r, 20));
+        log.push(`end ${name}`);
+      });
+    await Promise.all([use("a"), use("b")]);
+    expect(log).toEqual(["start a", "end a", "start b", "end b"]);
+  });
+
+  it("reinstalls the base checkout when the install command changes, not on every use", async () => {
+    const count = join(config.home, "installs.txt");
+    const installs = () => (existsSync(count) ? readFileSync(count, "utf8").split("\n").filter(Boolean) : []);
+    const withInstall = (tag: string) => createEffects({ ...config, installCommand: ["sh", "-c", `echo ${tag} >> ${JSON.stringify(count)}`] });
+    const { worktree } = await withInstall("a").createWorktree(task);
+    const before = installs().length;
+    await withInstall("a").withBaseCheckout(worktree, async (checkout) => checkout);
+    await withInstall("a").withBaseCheckout(worktree, async (checkout) => checkout);
+    expect(installs().length - before).toBe(1);
+    await withInstall("b").withBaseCheckout(worktree, async (checkout) => checkout);
+    expect(installs().slice(-1)).toEqual(["b"]);
+  });
+
   it("passes the gate when the only type errors already exist on the merge base", async () => {
     const fx = createEffects(config);
     const { worktree } = await fx.createWorktree(task);
@@ -170,7 +197,6 @@ describe("git and the gate, against a real repository", () => {
     git(config.repo, "push", "origin", "factory/main");
     const result = await fx.syncWithBase(worktree);
     expect(result).toEqual({ upToDate: false, conflicts: ["src/a.ts"] });
-    const { readFileSync } = await import("node:fs");
     expect(readFileSync(join(worktree, "src", "a.ts"), "utf8")).toMatch(/<<<<<<<[\s\S]*'base'[\s\S]*'task'/);
     expect(readFileSync(join(worktree, "src", "mine.ts"), "utf8")).toBe("export const mine = 1;\n");
     expect(git(worktree, "rev-parse", "HEAD")).toBe(git(config.repo, "rev-parse", "origin/factory/main"));

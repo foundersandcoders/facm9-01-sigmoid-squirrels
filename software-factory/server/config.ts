@@ -100,7 +100,10 @@ export function loadConfig(env: Env = process.env, cwd = process.cwd()): Factory
   // The browser tool server is pinned in package.json and starts outside the repository, so it never reads the project's files.
   // A signed-in profile runs in Google Chrome: Chrome encrypts its saved sign-in with a key only Chrome can read.
   const mcpBin = join(FACTORY_ROOT, "node_modules/.bin/playwright-mcp");
-  const browserArgs = browserProfile ? `--user-data-dir ${JSON.stringify(browserProfile)}` : `--isolated --executable-path ${JSON.stringify(chromium)}`;
+  // FACTORY_BROWSER_SANDBOX=0: launch the browser without Chromium's own sandbox, for hosts that block the
+  // unprivileged user namespaces it needs (Chromium then crashes at launch with "No usable sandbox!").
+  const noSandbox = env.FACTORY_BROWSER_SANDBOX === "0" ? " --no-sandbox" : "";
+  const browserArgs = (browserProfile ? `--user-data-dir ${JSON.stringify(browserProfile)}` : `--isolated --executable-path ${JSON.stringify(chromium)}`) + noSandbox;
   // Each run gets its own output folder: screenshots go there, never into the worktree.
   const browserMcp = (outputDir: string) => ({
     command: "sh",
@@ -157,6 +160,9 @@ export function loadConfig(env: Env = process.env, cwd = process.cwd()): Factory
     orchestrator: {
       artifactRoot: artifacts,
       maxAttempts: num(env.FACTORY_MAX_ATTEMPTS, project.maxAttempts),
+      maxParallel: num(env.FACTORY_PARALLEL, project.maxParallelTasks),
+      trustedAuthors: project.trustedAuthors,
+      gates: project.gates,
       guardScript: fileURLToPath(new URL("./guard.mjs", import.meta.url)),
       envStartTimeoutMs: num(env.FACTORY_ENV_START_TIMEOUT_MS, project.app.startTimeoutMs),
       browserBaseUrl: env.FACTORY_BROWSER_URL ?? project.app.url,

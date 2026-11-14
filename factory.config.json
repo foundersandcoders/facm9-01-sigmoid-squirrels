@@ -12,8 +12,11 @@
   },
   "app": {
     "url": "http://localhost:4321",
-    "healthUrls": [],
-    "startTimeoutMs": 300000
+    "healthUrls": [
+      "http://localhost:4321/"
+    ],
+    "startTimeoutMs": 300000,
+    "start": "pnpm site:dev"
   },
   "tracker": {
     "type": "github"

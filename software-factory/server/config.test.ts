@@ -77,6 +77,12 @@ describe("project config", () => {
     const mcp = loadConfig(env(repo())).orchestrator.browserMcp!("/runs/r1/screenshots") as { args: string[] };
     expect(mcp.args.join(" ")).toContain('--output-dir "/runs/r1/screenshots"');
     expect(mcp.args.join(" ")).toMatch(/node_modules\/\.bin\/playwright-mcp" --headless --ignore-https-errors --isolated --executable-path "\/bin\/chromium"/);
+    expect(mcp.args.join(" ")).not.toContain("--no-sandbox");
+  });
+
+  it("launches the browser without Chromium's sandbox when FACTORY_BROWSER_SANDBOX=0", () => {
+    const mcp = loadConfig(env(repo(), { FACTORY_BROWSER_SANDBOX: "0" })).orchestrator.browserMcp!("/out") as { args: string[] };
+    expect(mcp.args.join(" ")).toMatch(/--executable-path "\/bin\/chromium" --no-sandbox --output-dir/);
   });
 });
 
