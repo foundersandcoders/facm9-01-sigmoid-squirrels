@@ -7,45 +7,65 @@ import { loadRegion } from "../lib/region";
 export const prerender = false;
 
 const region = loadRegion();
-const [{ entries: events }, { entries: news }] = await Promise.all([
+const [eventsResult, newsResult] = await Promise.all([
   getEmDashCollection("events", { status: "published" }),
   getEmDashCollection("news", { status: "published" }),
 ]);
-const listing = buildHomeListing({ events, news }, region);
+if (eventsResult.error) throw eventsResult.error;
+if (newsResult.error) throw newsResult.error;
+const listing = buildHomeListing({
+  events: eventsResult.entries,
+  news: newsResult.entries,
+  region,
+  now: new Date(),
+});
 
 Astro.response.headers.set("Cache-Control", "no-store");
 ---
 
 <Base>
-  <section data-testid="events-list">
-    <h2>Events</h2>
-    {listing.events.length === 0 && <p>No events yet.</p>}
-    <ul>
-      {
-        listing.events.map((item) => (
-          <li data-testid="event-item">
-            <h3>{item.title}</h3>
-            {item.summary && <p>{item.summary}</p>}
-            {item.venueName && <p>{item.venueName}</p>}
-            <time datetime={item.startsAt}>{item.startsAtText}</time>
-          </li>
-        ))
-      }
-    </ul>
+  <h1 data-testid="home-title">{region.name}</h1>
+  <section data-testid="home-events">
+    <h2>What's on</h2>
+    {
+      listing.events.emptyText ? (
+        <p data-testid="home-events-empty">{listing.events.emptyText}</p>
+      ) : (
+        <ul>
+          {listing.events.items.map((item) => (
+            <li data-testid="event-item">
+              <h3>
+                <a href={item.href}>{item.title}</a>
+              </h3>
+              <time datetime={item.startsAt}>{item.startsAtText}</time>
+              {item.venueName && <p>{item.venueName}</p>}
+              {item.summary && <p>{item.summary}</p>}
+            </li>
+          ))}
+        </ul>
+      )
+    }
+    <p><a href="/events" data-testid="home-events-all">All events</a></p>
   </section>
-  <section data-testid="news-list">
-    <h2>News</h2>
-    {listing.news.length === 0 && <p>No news yet.</p>}
-    <ul>
-      {
-        listing.news.map((item) => (
-          <li data-testid="news-item">
-            <h3>{item.title}</h3>
-            {item.summary && <p>{item.summary}</p>}
-            {item.happenedAt && <time datetime={item.happenedAt}>{item.happenedAtText}</time>}
-          </li>
-        ))
-      }
-    </ul>
+  <section data-testid="home-news">
+    <h2>What's new</h2>
+    {
+      listing.news.emptyText ? (
+        <p data-testid="home-news-empty">{listing.news.emptyText}</p>
+      ) : (
+        <ul>
+          {listing.news.items.map((item) => (
+            <li data-testid="news-item">
+              <h3>
+                <a href={item.href}>{item.title}</a>
+              </h3>
+              {item.date && <time datetime={item.date}>{item.dateText}</time>}
+              {item.summary && <p>{item.summary}</p>}
+            </li>
+          ))}
+        </ul>
+      )
+    }
+    <p><a href="/news" data-testid="home-news-all">All news</a></p>
   </section>
 </Base>

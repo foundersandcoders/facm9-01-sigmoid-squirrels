@@ -16,6 +16,9 @@ const valid = {
   country: "GB",
 };
 
+/** The home counts a configuration gets when it does not set them. */
+const defaultHome = { eventCount: 5, newsCount: 5 };
+
 /** Calls `fn`, expects a RegionConfigError, and returns it. */
 function regionError(fn: () => unknown): RegionConfigError {
   let caught: unknown;
@@ -30,12 +33,12 @@ function regionError(fn: () => unknown): RegionConfigError {
 
 describe("parseRegion", () => {
   it("returns the values of a complete configuration", () => {
-    expect(parseRegion(valid)).toEqual(valid);
+    expect(parseRegion(valid)).toEqual({ ...valid, home: defaultHome });
   });
 
   it("keeps an optional bounding box when given", () => {
     const boundingBox = { west: -0.5, south: 51.3, east: 0.3, north: 51.7 };
-    expect(parseRegion({ ...valid, boundingBox })).toEqual({ ...valid, boundingBox });
+    expect(parseRegion({ ...valid, boundingBox })).toEqual({ ...valid, boundingBox, home: defaultHome });
   });
 
   it.each(["slug", "name", "timeZone", "locale", "country"])("names a missing %s", (key) => {
@@ -92,6 +95,61 @@ describe("parseRegion", () => {
   });
 });
 
+describe("parseRegion: home counts", () => {
+  it("lists 5 events and 5 articles when home is not set", () => {
+    expect(parseRegion(valid).home).toEqual({ eventCount: 5, newsCount: 5 });
+  });
+
+  it("lists 5 events and 5 articles when home is empty", () => {
+    expect(parseRegion({ ...valid, home: {} }).home).toEqual({ eventCount: 5, newsCount: 5 });
+  });
+
+  it("defaults the count that is not given", () => {
+    expect(parseRegion({ ...valid, home: { eventCount: 3 } }).home).toEqual({ eventCount: 3, newsCount: 5 });
+    expect(parseRegion({ ...valid, home: { newsCount: 2 } }).home).toEqual({ eventCount: 5, newsCount: 2 });
+  });
+
+  it("accepts both bounds, 1 and 50", () => {
+    expect(parseRegion({ ...valid, home: { eventCount: 1, newsCount: 50 } }).home).toEqual({
+      eventCount: 1,
+      newsCount: 50,
+    });
+    expect(parseRegion({ ...valid, home: { eventCount: 50, newsCount: 1 } }).home).toEqual({
+      eventCount: 50,
+      newsCount: 1,
+    });
+  });
+
+  it.each([0, -1, 2.5, "3", 51, null])("rejects the event count %s", (eventCount) => {
+    const error = regionError(() => parseRegion({ ...valid, home: { eventCount } }));
+    expect(error.fields).toContain("home");
+    expect(error.message).toContain("home.eventCount");
+  });
+
+  it.each([0, -1, 2.5, "3", 51, null])("rejects the news count %s", (newsCount) => {
+    const error = regionError(() => parseRegion({ ...valid, home: { newsCount } }));
+    expect(error.fields).toContain("home");
+    expect(error.message).toContain("home.newsCount");
+  });
+
+  it("names both counts when both are wrong, with home in fields once", () => {
+    const error = regionError(() => parseRegion({ ...valid, home: { eventCount: 0, newsCount: 51 } }));
+    expect(error.message).toContain("home.eventCount");
+    expect(error.message).toContain("home.newsCount");
+    expect(error.fields.filter((field) => field === "home")).toHaveLength(1);
+  });
+
+  it.each([3, "x", null])("rejects home given as %s", (home) => {
+    const error = regionError(() => parseRegion({ ...valid, home }));
+    expect(error.fields).toContain("home");
+  });
+
+  it("names a wrong count together with another wrong field", () => {
+    const error = regionError(() => parseRegion({ ...valid, country: "gb", home: { eventCount: 0 } }));
+    expect(error.fields).toEqual(expect.arrayContaining(["home", "country"]));
+  });
+});
+
 describe("loadRegion", () => {
   let dir: string;
 
@@ -109,23 +167,27 @@ describe("loadRegion", () => {
     expect(region.name.trim()).not.toBe("");
   });
 
+  it("gives the committed config/region.json the default home counts", () => {
+    expect(loadRegion({}, siteDir).home).toEqual({ eventCount: 5, newsCount: 5 });
+  });
+
   it("reads config/region.json under the given folder when REGION_CONFIG is unset", () => {
     mkdirSync(join(dir, "config"));
     writeFileSync(join(dir, "config", "region.json"), JSON.stringify(valid));
-    expect(loadRegion({}, dir)).toEqual(valid);
+    expect(loadRegion({}, dir)).toEqual({ ...valid, home: defaultHome });
   });
 
   it("reads the absolute file named by REGION_CONFIG", () => {
     const file = join(dir, "other.json");
     const other = { ...valid, slug: "elsewhere", name: "Elsewhere", timeZone: "Pacific/Auckland", locale: "en-NZ", country: "NZ" };
     writeFileSync(file, JSON.stringify(other));
-    expect(loadRegion({ REGION_CONFIG: file }, siteDir)).toEqual(other);
+    expect(loadRegion({ REGION_CONFIG: file }, siteDir)).toEqual({ ...other, home: defaultHome });
   });
 
   it("resolves a relative REGION_CONFIG against the given folder", () => {
     mkdirSync(join(dir, "regions"));
     writeFileSync(join(dir, "regions", "demo.json"), JSON.stringify(valid));
-    expect(loadRegion({ REGION_CONFIG: "regions/demo.json" }, dir)).toEqual(valid);
+    expect(loadRegion({ REGION_CONFIG: "regions/demo.json" }, dir)).toEqual({ ...valid, home: defaultHome });
   });
 
   it("names the path when the file is missing", () => {
@@ -145,5 +207,20 @@ describe("loadRegion", () => {
     writeFileSync(file, JSON.stringify({ ...valid, country: "gb" }));
     const error = regionError(() => loadRegion({ REGION_CONFIG: file }, dir));
     expect(error.fields).toContain("country");
+  });
+
+  it("refuses a file with a wrong event count, naming the path and the key", () => {
+    const file = join(dir, "bad-home.json");
+    writeFileSync(file, JSON.stringify({ ...valid, home: { eventCount: 0 } }));
+    const error = regionError(() => loadRegion({ REGION_CONFIG: file }, dir));
+    expect(error.fields).toContain("home");
+    expect(error.message).toContain(file);
+    expect(error.message).toContain("home.eventCount");
+  });
+
+  it("reads the home counts set in the file", () => {
+    const file = join(dir, "counts.json");
+    writeFileSync(file, JSON.stringify({ ...valid, home: { eventCount: 3, newsCount: 4 } }));
+    expect(loadRegion({ REGION_CONFIG: file }, dir).home).toEqual({ eventCount: 3, newsCount: 4 });
   });
 });

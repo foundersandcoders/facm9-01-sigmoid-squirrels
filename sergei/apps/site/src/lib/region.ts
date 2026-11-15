@@ -10,7 +10,18 @@ export interface Region {
   locale: string;
   country: string;
   boundingBox?: { west: number; south: number; east: number; north: number };
+  /** How many items the home page lists. Always set: each defaults to 5. */
+  home: { eventCount: number; newsCount: number };
 }
+
+const DEFAULT_HOME_COUNT = 5;
+
+const homeCount = z
+  .number("must be a whole number from 1 to 50")
+  .int("must be a whole number from 1 to 50")
+  .min(1, "must be a whole number from 1 to 50")
+  .max(50, "must be a whole number from 1 to 50")
+  .default(DEFAULT_HOME_COUNT);
 
 function isTimeZone(value: string): boolean {
   try {
@@ -28,13 +39,16 @@ function isLocale(value: string): boolean {
   }
 }
 
-export const regionSchema: z.ZodType<Region> = z.object({
+export const regionSchema: z.ZodType<Region, unknown> = z.object({
   slug: z.string().regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, "lower-case letters, digits and single hyphens"),
   name: z.string().refine((value) => value.trim() !== "", "must not be blank"),
   timeZone: z.string().refine(isTimeZone, "must be an IANA time zone"),
   locale: z.string().refine(isLocale, "must be a BCP 47 locale"),
   country: z.string().regex(/^[A-Z]{2}$/, "must be two upper-case letters (ISO 3166-1 alpha-2)"),
   boundingBox: z.object({ west: z.number(), south: z.number(), east: z.number(), north: z.number() }).optional(),
+  home: z
+    .object({ eventCount: homeCount, newsCount: homeCount })
+    .default({ eventCount: DEFAULT_HOME_COUNT, newsCount: DEFAULT_HOME_COUNT }),
 });
 
 /** A region configuration that cannot be read or is not valid. `fields` names each wrong key. */

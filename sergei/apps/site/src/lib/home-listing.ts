@@ -1,86 +1,50 @@
-import { dateTimeFormat, instant, isPublished, text, type CmsEntry, type RegionFormat } from "./cms-entry";
+import type { CmsEntry } from "./entry-values";
+import { buildEventsPage, type EventRow } from "./events";
+import { buildNewsListing, type NewsListItem } from "./news";
+import type { Region } from "./region";
 
 export type { CmsEntry } from "./entry-values";
 
-export interface EventItem {
-  id: string;
-  title: string;
-  summary: string | null;
-  venueName: string | null;
-  allDay: boolean;
-  /** ISO 8601 UTC instant, for `<time datetime>`. */
-  startsAt: string;
-  /** Formatted in the region's time zone and locale. */
-  startsAtText: string;
-}
-
-export interface NewsItem {
-  id: string;
-  title: string;
-  summary: string | null;
-  happenedAt: string | null;
-  happenedAtText: string | null;
+/** One section of the home page. `emptyText` is a sentence exactly when `items` is empty, else null. */
+export interface HomeSection<Item> {
+  items: Item[];
+  emptyText: string | null;
 }
 
 export interface HomeListing {
-  events: EventItem[];
-  news: NewsItem[];
+  /** Upcoming events only, soonest first, at most `region.home.eventCount`. */
+  events: HomeSection<EventRow>;
+  /** Published articles, newest first, undated last, at most `region.home.newsCount`. */
+  news: HomeSection<NewsListItem>;
 }
 
+const NO_NEWS = "No news yet.";
+
 /** Turns the published events and news EmDash returns into what the home page shows. */
-export function buildHomeListing(
-  entries: { events: readonly CmsEntry[]; news: readonly CmsEntry[] },
-  region: RegionFormat,
-): HomeListing {
-  const dateTime = dateTimeFormat(region);
-  const dateOnly = new Intl.DateTimeFormat(region.locale, { timeZone: region.timeZone, dateStyle: "full" });
+export function buildHomeListing(input: {
+  events: readonly CmsEntry[];
+  news: readonly CmsEntry[];
+  region: Pick<Region, "timeZone" | "locale" | "home">;
+  now: Date;
+}): HomeListing {
+  const { region } = input;
 
-  const events: { item: EventItem; time: number }[] = [];
-  for (const entry of entries.events) {
-    if (!isPublished(entry)) continue;
-    const title = text(entry.data.title);
-    const start = instant(entry.data.starts_at);
-    if (title === null || start === null) continue;
-    const allDay = entry.data.all_day === true;
-    events.push({
-      time: start.getTime(),
-      item: {
-        id: entry.id,
-        title,
-        summary: text(entry.data.summary),
-        venueName: text(entry.data.venue_name),
-        allDay,
-        startsAt: start.toISOString(),
-        startsAtText: (allDay ? dateOnly : dateTime).format(start),
-      },
-    });
-  }
-
-  const news: { item: NewsItem; time: number | null }[] = [];
-  for (const entry of entries.news) {
-    if (!isPublished(entry)) continue;
-    const title = text(entry.data.title);
-    if (title === null) continue;
-    const happened = instant(entry.data.happened_at);
-    news.push({
-      time: happened === null ? null : happened.getTime(),
-      item: {
-        id: entry.id,
-        title,
-        summary: text(entry.data.summary),
-        happenedAt: happened === null ? null : happened.toISOString(),
-        happenedAtText: happened === null ? null : dateTime.format(happened),
-      },
-    });
-  }
-
-  // Array.prototype.sort is stable, so ties keep input order.
-  events.sort((a, b) => a.time - b.time);
-  news.sort((a, b) => {
-    if (a.time === null) return b.time === null ? 0 : 1;
-    if (b.time === null) return -1;
-    return b.time - a.time;
+  // The events and news modules own "upcoming", the orderings, dates and links; the count is cut last.
+  const eventsPage = buildEventsPage({
+    entries: input.events,
+    terms: { category: new Map(), tag: new Map() },
+    region,
+    query: new URLSearchParams(),
+    now: input.now,
   });
+  const events = eventsPage.rows.slice(0, region.home.eventCount);
 
-  return { events: events.map((e) => e.item), news: news.map((n) => n.item) };
+  const newsListing = buildNewsListing({ entries: input.news, terms: { categories: new Map(), tags: new Map() } }, region);
+  const news = newsListing.items.slice(0, region.home.newsCount);
+
+  return {
+    // A count is at least 1, so the cut list is empty exactly when the events page is.
+    events: { items: events, emptyText: eventsPage.emptyText },
+    news: { items: news, emptyText: news.length === 0 ? NO_NEWS : null },
+  };
 }
