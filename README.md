@@ -14,7 +14,8 @@ flowchart TB
         direction LR
         SCHED["Nightly scheduler<br/>(planned)"] --> PLAN["Brief planner<br/>region, topics, window<br/>(planned)"]
         PLAN --> RA["Research agents<br/>Claude + web search/fetch<br/>(planned)"]
-        RA -- "ResearchBatch<br/>(research contract)" --> CS
+        RA -- "verified items" --> DA["Designer agent<br/>builds each page from<br/>the UI component catalogue<br/>(planned)"]
+        DA -- "ResearchBatch + PageDesign<br/>(research contract)" --> CS
         subgraph CS["Content server: apps/content"]
             direction TB
             ING["Ingest + dedupe<br/>(built)"] --> DB[("DuckDB<br/>items, sources, audit log")]
@@ -26,7 +27,7 @@ flowchart TB
         CYC -- "publish at slot time" --> CMS
         subgraph SITE["Site: apps/site"]
             direction TB
-            CMS["EmDash CMS + admin<br/>SQLite (built)"] --> WEB["Astro pages: home, events, news<br/>(built)"]
+            CMS["EmDash CMS + admin<br/>SQLite (built)"] --> WEB["Astro pages: home, events, news<br/>(built); rendered from each<br/>item's design (planned)"]
         end
         WEB --> READERS(["Readers"])
         EDITORS(["Editors (optional)"]) -. "edit, unpublish, reschedule" .-> CMS
@@ -45,12 +46,13 @@ flowchart TB
 | --- | --- | --- | --- |
 | Research contract (`packages/research-contract`) | A library, used by both sides | Nothing | Defines the brief, items and batches; the JSON Schema is for agents in any language |
 | Research agents (planned) | A nightly job on the platform's host | Nothing; they return batches | The web (search and fetch), then the content server's API |
+| Designer agent (planned) | The same nightly job | Nothing; it returns a `PageDesign` per item | Only the runner: verified items in, designs out, no web access |
 | Content server (`apps/content`) | One process, `127.0.0.1` only | DuckDB: items, sources, the audit log, publications | Receives batches; writes drafts to EmDash's REST API |
 | EmDash (`apps/site`) | Inside the Astro server | SQLite: the entries editors see | Serves the admin and the content the pages read |
 | Site (`apps/site`) | The Astro server | Nothing of its own | Reads EmDash; readers |
 | Software factory (`software-factory/` on `main`) | The team box | Its own DuckDB, outside the repo | GitHub (issues, PRs, CI) and Claude |
 
-The content server is the only writer of its database, and it writes to EmDash only as drafts through the API. Editors keep the final say: an edit or unpublish in the admin is never overwritten. How the nightly research loop should work is scoped, as a draft with open decisions, in [`sergei/specs/research-loop.md`](sergei/specs/research-loop.md).
+The content server is the only writer of its database, and it writes to EmDash only as drafts through the API. Editors keep the final say: an edit or unpublish in the admin is never overwritten. Pages are designed per item from a catalogue of UI components (a structured schema the site renders, never raw HTML). How the nightly research loop and the page designs should work is scoped, as a draft with open decisions, in [`sergei/specs/research-loop.md`](sergei/specs/research-loop.md).
 
 ## What's built
 

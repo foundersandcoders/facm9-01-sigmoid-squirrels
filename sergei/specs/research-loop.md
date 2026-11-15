@@ -103,6 +103,75 @@ The morning report covers:
 
 It's written to the content server, available from `content status`, and optionally posted to a channel (decision 8). The run fails loudly, with a non-zero exit and a report entry, if nothing was ingested, the spend cap was hit, or the content server or EmDash was down.
 
+## Page designs over the wire
+
+Each item should get its own page design, chosen for its content, so the site doesn't look the same everywhere. A festival gets a bold full-width hero and a timeline, a council decision gets a sober fact box, and a market gets a photo grid. The design travels over the wire **as data, never as HTML, CSS or code**. The site renders it with its own components. That keeps three things true:
+- no agent, and no web page that steers one, can put markup or scripts on the site;
+- every design is accessible and fits the site;
+- an editor can change or reset any design.
+
+### Who designs
+
+- **A designer agent, separate from the research agent**, runs after quote verification. It gets the verified item and its images, plus the designs of the last few days, so it can avoid repeating itself, and returns a `PageDesign`.
+- Keeping it separate means research stays focused, the designer never needs web access (no web tools, so nothing on the web can steer it), and any item can be redesigned without researching it again.
+
+### The format: `PageDesign`, versioned
+
+A page is built from a **catalogue of UI components**, each with a typed props schema: a hero, a facts strip, a timeline, a gallery and so on. The agent picks a layout, a theme from the site's tokens, and an ordered list of components with their props. The same schema defines what agents may send and what the site can render.
+
+The design is an optional field on a `ResearchItem`, `design`, with its own `designVersion: 1`. It's additive, so existing batches stay valid. A redesign uses its own endpoint, `PUT /api/items/:id/design`, with the same validation.
+
+```json
+{
+  "designVersion": 1,
+  "layout": "feature",
+  "theme": { "palette": "dusk", "accent": "#E4572E", "type": "editorial", "density": "airy" },
+  "components": [
+    { "type": "hero", "image": 0, "title": "field:title", "kicker": "Live music", "align": "left" },
+    { "type": "facts", "items": ["when", "where", "price", "booking"] },
+    { "type": "body", "dropCap": true },
+    { "type": "quote", "source": 0 },
+    { "type": "gallery", "images": [1, 2], "style": "strip" },
+    { "type": "callout", "tone": "info", "text": "Free for under-12s" },
+    { "type": "sources" }
+  ]
+}
+```
+
+| Part | What it can be | Checked by code |
+| --- | --- | --- |
+| `layout` | One of a fixed set: `standard`, `feature`, `photo`, `brief`, `listing` | Known value |
+| `theme.palette`, `theme.type`, `theme.density` | Named sets the site defines (palettes, type pairings, spacing scales) | Known values |
+| `theme.accent` | A hex colour | WCAG AA contrast against the palette's text and background colours, otherwise replaced by the palette's own accent |
+| `components` | A list from a fixed component catalogue: `hero`, `facts`, `body`, `quote`, `gallery`, `timeline`, `map`, `callout`, `cta`, `sources`, `related` | Each component's own props schema; at most 12 components; `body` and `sources` required |
+| Component props | References to the item's own fields (`field:title`, `when`, `where`), its images by index, its sources by index, or short text (≤ 140 characters) | References must resolve; text is plain (no markup, no URLs); images and sources must belong to the item |
+
+**What it can't contain:** HTML, CSS, scripts, class names, external URLs or font files. Everything visual maps to tokens and components the site owns.
+
+### On the site
+
+- **Storage:** EmDash stores the design in a `json` field, `design`, on the `events` and `news` collections. The publisher (#8) writes it with the draft, and "human edits win" covers it too: once an editor changes a design, the pipeline leaves it alone.
+- **Rendering:** the Astro pages render `layout` and `components` through a registry: one Astro component per entry in the catalogue, with the same props schema. The theme tokens become CSS custom properties chosen from the site's own sets.
+- **A design that fails to parse, or names an unknown component, falls back to the default page for its kind.** The site never breaks because of a design.
+- **Checks:** a rendering check in the nightly run opens each new page in headless Chromium, takes a screenshot for the morning report, and runs an accessibility check (axe). A page that fails falls back to the default design and is reported.
+- **Editors:** in the admin, editors can edit the design's JSON or clear it to get the default. A visual editor is a later step.
+
+### Keeping it varied but on-brand
+
+- The site's sets (palettes, type pairings, layouts, components) are the brand. The designer chooses within them.
+- **Variety comes from the input:** the designer sees the last few days' designs and is asked to vary layout and palette between neighbouring items. The report shows how varied each night was.
+- **Adding to the catalogue** (a new component or palette) is a normal code change, built by the software factory and checked by CI. Agents can't invent new kinds of components at run time.
+
+### Added tickets
+
+| Key | What | Depends on |
+| --- | --- | --- |
+| PD-01 | `PageDesign` v1 in the research contract: zod schema, JSON Schema, fixtures, contrast check, reference resolution | #5 |
+| PD-02 | Site: theme tokens (palettes, type pairings, density), component registry, default designs, fallback on invalid designs | #9, #10, #11 |
+| PD-03 | Content server and publisher: store and validate `design`, `PUT /api/items/:id/design`, write it to EmDash's `design` json field, keep editor changes | #8, PD-01 |
+| PD-04 | Designer agent run: verified item in, `PageDesign` out, with recent designs as input and no web tools | RL-03, PD-01 |
+| PD-05 | Rendering check in the nightly run: screenshot, axe, fall back and report | PD-02, PD-04 |
+
 ## Safety and quality
 
 | Risk | Guard |
@@ -134,3 +203,5 @@ It's written to the content server, available from `content status`, and optiona
 6. **Model.** Opus 5.5 for everything, or measure Sonnet 5.5 or Haiku 5.5 for the bulk groups in the pilot?
 7. **Host.** Run on the team box for the pilot (it must stay on overnight), or decide deployment now?
 8. **Report.** Where should the morning report go (a file and `content status`, Slack, email)?
+9. **Design freedom.** Named palettes only, or free accent colours that pass a contrast check (the draft's choice)? And should a design be per item, or per category with small per-item changes?
+10. **Brand and catalogue.** Who defines the first palettes, type pairings and component catalogue: the team, or should the factory propose them from a short brief?
