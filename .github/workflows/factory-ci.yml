@@ -1,0 +1,40 @@
+# CI for the content platform (sergei/). Runs on every pull request into factory/main, which is where the
+# software factory opens its PRs, and on pushes to factory/main. The factory waits for these checks to pass
+# before it marks a PR ready, and sends failures back to its implement phase.
+name: CI
+
+on:
+  pull_request:
+    branches: [factory/main]
+  push:
+    branches: [factory/main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: lint, typecheck, test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: sergei
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.18.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: sergei/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
