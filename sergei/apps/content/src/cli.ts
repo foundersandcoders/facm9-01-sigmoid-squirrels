@@ -10,7 +10,15 @@
  */
 import { parseArgs } from "node:util";
 import type { IngestResponse, IngestResult, Issue } from "../../../packages/research-contract/src/index";
-import { ACTOR_HEADER, type BriefDoc, type CheckRunDoc, type ErrorDoc, type StatusDoc } from "./api";
+import {
+  ACTOR_HEADER,
+  type BriefDoc,
+  type CheckRunDoc,
+  type DraftResult,
+  type DraftRunDoc,
+  type ErrorDoc,
+  type StatusDoc,
+} from "./api";
 import type { CheckFailure } from "./checks";
 import { STAGES } from "./lifecycle";
 
@@ -96,6 +104,17 @@ function checkText(doc: CheckRunDoc): string {
   return [...lines, total].join("\n");
 }
 
+function draftLine(r: DraftResult): string {
+  const outcome = r.outcome.padEnd(8);
+  if (r.outcome === "failed") return `${r.externalId}  ${outcome}  ${r.error ?? ""}`;
+  return `${r.externalId}  ${outcome}  ${(r.collection ?? "").padEnd(6)}  ${r.entryId ?? ""}`;
+}
+
+function draftText(doc: DraftRunDoc): string {
+  const total = `${doc.results.length} items: ${doc.created} created, ${doc.updated} updated, ${doc.conflicts} conflict, ${doc.failed} failed`;
+  return [...doc.results.map(draftLine), total].join("\n");
+}
+
 function statusText(status: StatusDoc): string {
   const width = Math.max(...[...STAGES, "total"].map((s) => s.length)) + 3;
   const rows = [...STAGES.map((s) => `${s.padEnd(width)}${status.stages[s]}`), `${"total".padEnd(width)}${status.total}`];
@@ -136,6 +155,15 @@ const COMMANDS: Record<string, Command> = {
     run: async ({ api }) => {
       const doc = await api<CheckRunDoc>("POST", "/api/checks");
       return { data: doc, text: checkText(doc), code: EXIT.ok };
+    },
+  },
+  draft: {
+    usage: "draft",
+    summary: "Send every checked item to EmDash as a draft (exit 1 when any item failed)",
+    args: 0,
+    run: async ({ api }) => {
+      const doc = await api<DraftRunDoc>("POST", "/api/drafts");
+      return { data: doc, text: draftText(doc), code: doc.failed > 0 ? EXIT.failed : EXIT.ok };
     },
   },
   status: {

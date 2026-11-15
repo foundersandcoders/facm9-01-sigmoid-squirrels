@@ -285,11 +285,13 @@ describe("the store's interface (C17)", () => {
       "close",
       "constructor",
       "countByStage",
+      "draftWork",
       "getItem",
       "ingest",
       "latestRejections",
       "listItems",
       "moveItem",
+      "recordDraft",
       "saveBrief",
     ]);
   });

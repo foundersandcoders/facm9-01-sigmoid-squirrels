@@ -4,7 +4,8 @@
  * The content server is the only writer. Every ingest rule that needs stored data (resend, duplicate,
  * changed kind, repeated externalId, unchanged resend, audit entries) lives in `ingest`, which runs
  * as one transaction. There is no way to write the audit log except as part of a change to an item.
- * Every stage write (`moveItem`, the resend path in `ingest`) asks the lifecycle first.
+ * Every stage write (`moveItem`, `recordDraft`, the resend path in `ingest`) asks the lifecycle first.
+ * Links to EmDash entries live in `publications`; only `recordDraft` writes them.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { DuckDBInstance, type DuckDBConnection } from "@duckdb/node-api";
@@ -18,6 +19,7 @@ import type {
 import type { HistoryEntry, ItemDetail, ItemSummary, Rejection } from "./api";
 import type { CheckFailure } from "./checks";
 import { dedupeKey } from "./dedupe-key";
+import type { Collection } from "./entry-mapping";
 import { decideMove, STAGES, type Stage } from "./lifecycle";
 
 // Later columns: append `ALTER TABLE ... ADD COLUMN IF NOT EXISTS ...;` lines (migrates in place).
@@ -59,6 +61,15 @@ CREATE TABLE IF NOT EXISTS briefs (
   brief JSON NOT NULL,
   stored_at VARCHAR NOT NULL
 );
+CREATE TABLE IF NOT EXISTS publications (
+  item_id VARCHAR NOT NULL,
+  collection VARCHAR NOT NULL,
+  entry_id VARCHAR NOT NULL,
+  rev VARCHAR NOT NULL,
+  state VARCHAR NOT NULL,
+  slot VARCHAR,
+  written_at VARCHAR NOT NULL
+);
 `;
 
 const REPEATED_IN_BATCH: Issue = { path: "externalId", message: "Repeated in this batch" };
@@ -99,6 +110,25 @@ export interface CheckCandidate {
   research: ResearchItem;
   /** The registered brief, or none. */
   brief: ResearchBrief | undefined;
+}
+
+export type LinkState = "draft" | "conflict";
+
+/** What the store keeps about an item's EmDash entry: the `_rev` is that of the publisher's last write. */
+export interface Link {
+  collection: Collection;
+  entryId: string;
+  rev: string;
+  state: LinkState;
+}
+
+/** An item at checked with what a draft run needs: its content and its link, if any. */
+export interface DraftCandidate {
+  id: string;
+  externalId: string;
+  updatedAt: string;
+  research: ResearchItem;
+  link: Link | undefined;
 }
 
 type Row = Record<string, unknown>;
@@ -287,24 +317,72 @@ export class ContentStore {
    * does not allow.
    */
   moveItem(id: string, move: MoveRequest): Promise<MoveResult> {
+    return this.#tx(() => this.#move(id, move));
+  }
+
+  /** The one stage write for moves; runs inside a transaction. */
+  async #move(id: string, move: MoveRequest): Promise<MoveResult> {
+    const [row] = await this.#all("SELECT stage, updated_at FROM items WHERE id = ?", [id]);
+    if (!row) return { ok: false, message: `Item "${id}" not found` };
+    if (move.ifUnchangedSince !== undefined && String(row.updated_at) !== move.ifUnchangedSince) {
+      return { ok: false, message: `Item "${id}" changed since it was read` };
+    }
+    const decision = decideMove(row.stage as Stage, move.to);
+    if (!decision.ok) return decision;
+    const failures = move.to === "rejected" ? JSON.stringify(move.failures ?? []) : null;
+    await this.#exec("UPDATE items SET stage = ?, failures = CAST(? AS JSON), updated_at = ? WHERE id = ?", [
+      move.to,
+      failures,
+      move.at,
+      id,
+    ]);
+    await this.#audit(id, move.at, move.actor, move.to, move.reason);
+    return { ok: true };
+  }
+
+  /**
+   * One transaction: stores the item's link (replacing any it had), then applies the move as
+   * `moveItem` does. A refused move is returned as `{ ok: false }` and the link stays stored.
+   * An unknown item id writes nothing.
+   */
+  recordDraft(itemId: string, link: Link, move: MoveRequest): Promise<MoveResult> {
     return this.#tx(async (): Promise<MoveResult> => {
-      const [row] = await this.#all("SELECT stage, updated_at FROM items WHERE id = ?", [id]);
-      if (!row) return { ok: false, message: `Item "${id}" not found` };
-      if (move.ifUnchangedSince !== undefined && String(row.updated_at) !== move.ifUnchangedSince) {
-        return { ok: false, message: `Item "${id}" changed since it was read` };
-      }
-      const decision = decideMove(row.stage as Stage, move.to);
-      if (!decision.ok) return decision;
-      const failures = move.to === "rejected" ? JSON.stringify(move.failures ?? []) : null;
-      await this.#exec("UPDATE items SET stage = ?, failures = CAST(? AS JSON), updated_at = ? WHERE id = ?", [
-        move.to,
-        failures,
-        move.at,
-        id,
-      ]);
-      await this.#audit(id, move.at, move.actor, move.to, move.reason);
-      return { ok: true };
+      const [row] = await this.#all("SELECT id FROM items WHERE id = ?", [itemId]);
+      if (!row) return { ok: false, message: `Item "${itemId}" not found` };
+      await this.#exec("DELETE FROM publications WHERE item_id = ?", [itemId]);
+      await this.#exec(
+        "INSERT INTO publications (item_id, collection, entry_id, rev, state, written_at) VALUES (?, ?, ?, ?, ?, ?)",
+        [itemId, link.collection, link.entryId, link.rev, link.state, move.at],
+      );
+      return this.#move(itemId, move);
     });
+  }
+
+  /** Items at checked (oldest updatedAt first, then id), each with its link or none. */
+  async draftWork(): Promise<DraftCandidate[]> {
+    const rows = await this.#all(
+      `SELECT i.id, i.external_id, i.updated_at, CAST(i.item AS VARCHAR) AS item,
+         p.collection, p.entry_id, p.rev, p.state
+       FROM items i LEFT JOIN publications p ON p.item_id = i.id
+       WHERE i.stage = 'checked' ORDER BY i.updated_at, i.id`,
+    );
+    return rows.map(
+      (row): DraftCandidate => ({
+        id: String(row.id),
+        externalId: String(row.external_id),
+        updatedAt: String(row.updated_at),
+        research: JSON.parse(String(row.item)) as ResearchItem,
+        link:
+          row.entry_id === null || row.entry_id === undefined
+            ? undefined
+            : {
+                collection: row.collection as Collection,
+                entryId: String(row.entry_id),
+                rev: String(row.rev),
+                state: row.state as LinkState,
+              },
+      }),
+    );
   }
 
   /** Items at received (oldest updatedAt first, then id), each with its registered brief, and the published dedupe keys. */
@@ -373,6 +451,7 @@ export class ContentStore {
       [id],
     );
     const events = await this.#all('SELECT "at", actor, stage, reason FROM item_events WHERE item_id = ? ORDER BY id', [id]);
+    const [link] = await this.#all("SELECT collection, entry_id, state FROM publications WHERE item_id = ?", [id]);
     return {
       item: {
         id: String(row.id),
@@ -395,6 +474,9 @@ export class ContentStore {
       history: events.map(
         (e): HistoryEntry => ({ at: String(e.at), actor: String(e.actor), stage: e.stage as Stage, reason: String(e.reason) }),
       ),
+      publication: link
+        ? { collection: link.collection as Collection, entryId: String(link.entry_id), state: link.state as LinkState }
+        : null,
     };
   }
 

@@ -79,6 +79,20 @@ _Avoid_: issue (a fault found when parsing), error
 **Registered brief**:
 A research brief the content server has stored, so that events sent for it can be checked against its window. An event whose brief is not registered is rejected.
 
+**Publisher**:
+The part of the content server that writes entries to EmDash. In this ticket it writes drafts only.
+
+**Draft run**:
+One pass that sends every item at checked to EmDash as a draft: a new entry, or an update of the item's entry. Each item moves to staged. An operator starts it.
+
+**Link**:
+What the content server keeps about an item's entry: the collection, the entry id, the `_rev` of the publisher's last write and a state (draft or conflict).
+_Avoid_: mapping, reference
+
+**Conflict**:
+An entry a person changed or deleted since the publisher last wrote it. The publisher leaves it as it is, records the conflict in the audit log and does not write that entry again.
+_Avoid_: clash, collision
+
 **Dedupe key**:
 The text that says two items are the same thing. Event: normalised title, the written start date and the normalised venue name. News: the canonical URL of the first source.
 
