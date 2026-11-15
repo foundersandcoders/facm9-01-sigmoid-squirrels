@@ -66,8 +66,12 @@ All of it is in `sergei/`, a pnpm workspace. The spec is [`sergei/specs/content-
 | #9 CP-06 | Event pages: upcoming list and event detail | #17 |
 | #10 CP-07 | News pages: list and article | #16 |
 | #11 CP-08 | Home page: what's on and what's new | #18 |
+| #7 CP-04 | Editorial checks and the content lifecycle: required fields, dates, reachable sources, duplicates, with an audit log | #20 |
+| #8 CP-05 | Publisher: checked items become EmDash drafts through its REST API; editors' changes are never overwritten | #21 |
+| #12 CP-09 | Publication cycle: slots per kind in region time, scheduling, publishing, archiving past events | #22 |
+| #13 CP-10 | One start command for the platform, and an end-to-end test from research batch to published page | #23 |
 
-Still to come, in this order: #7 editorial checks and the content lifecycle, #8 publishing checked items to EmDash as drafts, #12 the publication cycle (slots and scheduling), #13 an end-to-end test from research batch to published page.
+All ten tickets of the spec are merged. Next: the nightly research loop and per-item page designs, scoped as a draft in [`sergei/specs/research-loop.md`](sergei/specs/research-loop.md).
 
 ### Layout
 
@@ -87,6 +91,7 @@ cd sergei
 pnpm install
 pnpm lint && pnpm typecheck && pnpm test   # what CI runs
 
+pnpm platform:dev        # the site and the content server together (SITE_PORT, CONTENT_PORT; EMDASH_TOKEN only if set)
 pnpm site:dev            # the site on http://localhost:4321 (SITE_PORT to change it); seeds sample events and news on first start
 pnpm content:server      # the content server on http://127.0.0.1:8788 (CONTENT_PORT, CONTENT_DB to change them)
 pnpm content ingest batch.json   # send a research batch (format: packages/research-contract/schema/); `pnpm content status` counts items
@@ -137,4 +142,4 @@ flowchart LR
 
 ### What it cost
 
-The six merged tickets cost about $80 of agent time in total, between $7 and $19 each, including every retry and conflict resolution.
+The ten tickets cost $135 of agent time in total, between $7 and $19 each, including every retry and conflict resolution.
