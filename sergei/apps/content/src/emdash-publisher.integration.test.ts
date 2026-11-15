@@ -110,4 +110,35 @@ describe.skipIf(!process.env.EMDASH_URL || !process.env.EMDASH_TOKEN)("the EmDas
     expect(after.draft.title).toBe("A person's title");
     expect(after.entry.status).toBe("draft");
   });
+
+  it("mirrors a slot, clears it, publishes and unpublishes an entry", async () => {
+    const publisher = createEmdashPublisher({ fetch: globalThis.fetch, baseUrl: BASE, token: TOKEN });
+    const event = fixtureEvent();
+    const draft = mapItem({ ...event, title: `Integration test: ${event.title}` } as ResearchItem, "itest-0002");
+    const created = await publisher.createDraft({
+      collection: draft.collection,
+      slug: `${draft.slug}-cycle-${Date.now()}`,
+      data: draft.data,
+      categories: [],
+      tags: [],
+    });
+    entryId = created.entryId;
+    const ref = { collection: draft.collection, entryId: created.entryId };
+
+    const slot = new Date(Date.now() + 3600 * 1000).toISOString();
+    expect((await publisher.schedule(ref, slot)).outcome).toBe("done");
+    const scheduled = await publisher.readEntry(ref);
+    expect(scheduled).toMatchObject({ found: true, status: "scheduled" });
+    expect(Date.parse((scheduled.found && scheduled.scheduledAt) || "")).toBe(Date.parse(slot));
+
+    expect((await publisher.clearSchedule(ref)).outcome).toBe("done");
+    expect(await publisher.readEntry(ref)).toMatchObject({ found: true, status: "draft", scheduledAt: null });
+
+    expect((await publisher.publish(ref)).outcome).toBe("done");
+    expect(await publisher.readEntry(ref)).toMatchObject({ found: true, status: "published" });
+
+    expect((await publisher.unpublish(ref)).outcome).toBe("done");
+    const after = await publisher.readEntry(ref);
+    expect(after.found && after.status).not.toBe("published");
+  });
 });

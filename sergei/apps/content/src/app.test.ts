@@ -281,10 +281,13 @@ describe("history and actor (C15, C16)", () => {
 describe("the store's interface (C17)", () => {
   it("has no method that writes or deletes audit entries or runs SQL", () => {
     expect(Object.getOwnPropertyNames(ContentStore.prototype).sort()).toEqual([
+      "calendarItems",
       "checkWork",
       "close",
       "constructor",
       "countByStage",
+      "cycleItem",
+      "cycleWork",
       "draftWork",
       "getItem",
       "ingest",
@@ -292,7 +295,10 @@ describe("the store's interface (C17)", () => {
       "listItems",
       "moveItem",
       "recordDraft",
+      "recordPublication",
+      "recordSlot",
       "saveBrief",
+      "updateLink",
     ]);
   });
 });

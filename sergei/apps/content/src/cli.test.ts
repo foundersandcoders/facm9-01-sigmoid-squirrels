@@ -563,7 +563,7 @@ describe("content draft (C28)", () => {
     expect(await h.run("draft", "--json")).toBe(0);
     expect(h.out).toHaveLength(1);
     const doc = JSON.parse(h.out[0] as string);
-    expect(Object.keys(doc).sort()).toEqual(["conflicts", "created", "failed", "results", "updated"]);
+    expect(Object.keys(doc).sort()).toEqual(["conflicts", "created", "failed", "results", "skipped", "updated"]);
     expect(doc).toMatchObject({ created: 2, updated: 0, conflicts: 0, failed: 0 });
     expect(doc.results).toHaveLength(2);
   });

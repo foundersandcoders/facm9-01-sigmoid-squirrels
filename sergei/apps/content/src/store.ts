@@ -5,7 +5,9 @@
  * changed kind, repeated externalId, unchanged resend, audit entries) lives in `ingest`, which runs
  * as one transaction. There is no way to write the audit log except as part of a change to an item.
  * Every stage write (`moveItem`, `recordDraft`, the resend path in `ingest`) asks the lifecycle first.
- * Links to EmDash entries live in `publications`; only `recordDraft` writes them.
+ * Links to EmDash entries live in `publications`; `recordDraft` writes the draft facts, `recordSlot`
+ * and `recordPublication` the cycle's, each with its move; `updateLink` only the mirror, rev and state.
+ * Any move off scheduled or published, and a changed resend, clears the item's slot.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { DuckDBInstance, type DuckDBConnection } from "@duckdb/node-api";
@@ -70,6 +72,10 @@ CREATE TABLE IF NOT EXISTS publications (
   slot VARCHAR,
   written_at VARCHAR NOT NULL
 );
+ALTER TABLE publications ADD COLUMN IF NOT EXISTS published_at VARCHAR;
+ALTER TABLE publications ADD COLUMN IF NOT EXISTS mirrored_slot VARCHAR;
+ALTER TABLE publications ADD COLUMN IF NOT EXISTS slot_set_by VARCHAR;
+ALTER TABLE publications ADD COLUMN IF NOT EXISTS late BOOLEAN;
 `;
 
 const REPEATED_IN_BATCH: Issue = { path: "externalId", message: "Repeated in this batch" };
@@ -114,12 +120,25 @@ export interface CheckCandidate {
 
 export type LinkState = "draft" | "conflict";
 
-/** What the store keeps about an item's EmDash entry: the `_rev` is that of the publisher's last write. */
-export interface Link {
+/** What a draft run writes about an item's EmDash entry: the `_rev` is that of the publisher's last write. */
+export interface DraftLink {
   collection: Collection;
   entryId: string;
   rev: string;
   state: LinkState;
+}
+
+/**
+ * What the store keeps about an item's EmDash entry: the draft facts, the item's slot (a UTC instant)
+ * and who set it, whether the event was late, when the content server published the entry, and the
+ * slot last mirrored as the entry's schedule.
+ */
+export interface Link extends DraftLink {
+  slot: string | null;
+  slotSetBy: "cycle" | "person" | null;
+  late: boolean;
+  publishedAt: string | null;
+  mirroredSlot: string | null;
 }
 
 /** An item at checked with what a draft run needs: its content and its link, if any. */
@@ -129,6 +148,89 @@ export interface DraftCandidate {
   updatedAt: string;
   research: ResearchItem;
   link: Link | undefined;
+}
+
+/** An item the publication cycle may act on, with its link. */
+export interface CycleItem {
+  id: string;
+  externalId: string;
+  kind: "event" | "news";
+  title: string;
+  stage: Stage;
+  updatedAt: string;
+  event?: { startsAt: string; endsAt?: string; allDay: boolean };
+  link: Link | undefined;
+}
+
+export interface CalendarRow {
+  itemId: string;
+  externalId: string;
+  title: string;
+  kind: "event" | "news";
+  stage: Stage;
+  slot: string | null;
+  late: boolean;
+}
+
+export interface SlotWrite {
+  at: string;
+  setBy: "cycle" | "person";
+  late: boolean;
+}
+
+export interface SlotNote {
+  actor: string;
+  at: string;
+  reason: string;
+  ifUnchangedSince?: string;
+}
+
+export interface LinkPatch {
+  mirroredSlot?: string | null;
+  rev?: string;
+  state?: LinkState;
+}
+
+const LINK_COLUMNS = `p.collection, p.entry_id, p.rev, p.state, p.slot, p.slot_set_by, p.late, p.published_at, p.mirrored_slot`;
+
+const textOrNull = (value: unknown): string | null => (value === null || value === undefined ? null : String(value));
+
+/** The link from a row selected with LINK_COLUMNS, or none. */
+function linkOf(row: Row): Link | undefined {
+  if (row.entry_id === null || row.entry_id === undefined) return undefined;
+  return {
+    collection: row.collection as Collection,
+    entryId: String(row.entry_id),
+    rev: String(row.rev),
+    state: row.state as LinkState,
+    slot: textOrNull(row.slot),
+    slotSetBy: (textOrNull(row.slot_set_by) as Link["slotSetBy"]) ?? null,
+    late: row.late === true,
+    publishedAt: textOrNull(row.published_at),
+    mirroredSlot: textOrNull(row.mirrored_slot),
+  };
+}
+
+function cycleItemOf(row: Row): CycleItem {
+  const research = JSON.parse(String(row.item)) as ResearchItem;
+  const event =
+    research.kind === "event"
+      ? {
+          startsAt: research.event.startsAt,
+          ...(research.event.endsAt === undefined ? {} : { endsAt: research.event.endsAt }),
+          allDay: research.event.allDay,
+        }
+      : undefined;
+  return {
+    id: String(row.id),
+    externalId: String(row.external_id),
+    kind: row.kind as CycleItem["kind"],
+    title: String(row.title),
+    stage: row.stage as Stage,
+    updatedAt: String(row.updated_at),
+    ...(event ? { event } : {}),
+    link: linkOf(row),
+  };
 }
 
 type Row = Record<string, unknown>;
@@ -272,6 +374,7 @@ export class ContentStore {
             );
             await this.#exec("DELETE FROM sources WHERE item_id = ?", [existingId]);
             await this.#insertSources(existingId, item.sources);
+            await this.#clearSlot(existingId);
             await this.#audit(existingId, ctx.at, ctx.actor, stage, reason);
           }
           results.push({ index, status: "accepted", outcome: "updated", externalId, itemId: existingId });
@@ -337,23 +440,36 @@ export class ContentStore {
       id,
     ]);
     await this.#audit(id, move.at, move.actor, move.to, move.reason);
+    if (move.to !== "scheduled" && move.to !== "published") await this.#clearSlot(id);
     return { ok: true };
   }
 
+  /** An item off its slot: the slot facts go; the mirror is kept until it is cleared in EmDash. */
+  async #clearSlot(itemId: string): Promise<void> {
+    await this.#exec("UPDATE publications SET slot = NULL, slot_set_by = NULL, late = NULL WHERE item_id = ?", [itemId]);
+  }
+
   /**
-   * One transaction: stores the item's link (replacing any it had), then applies the move as
-   * `moveItem` does. A refused move is returned as `{ ok: false }` and the link stays stored.
-   * An unknown item id writes nothing.
+   * One transaction: stores the item's draft link (only the draft facts; the slot and publication
+   * facts of an existing link are kept), then applies the move as `moveItem` does. A refused move is
+   * returned as `{ ok: false }` and the link stays stored. An unknown item id writes nothing.
    */
-  recordDraft(itemId: string, link: Link, move: MoveRequest): Promise<MoveResult> {
+  recordDraft(itemId: string, link: DraftLink, move: MoveRequest): Promise<MoveResult> {
     return this.#tx(async (): Promise<MoveResult> => {
       const [row] = await this.#all("SELECT id FROM items WHERE id = ?", [itemId]);
       if (!row) return { ok: false, message: `Item "${itemId}" not found` };
-      await this.#exec("DELETE FROM publications WHERE item_id = ?", [itemId]);
-      await this.#exec(
-        "INSERT INTO publications (item_id, collection, entry_id, rev, state, written_at) VALUES (?, ?, ?, ?, ?, ?)",
-        [itemId, link.collection, link.entryId, link.rev, link.state, move.at],
-      );
+      const [existing] = await this.#all("SELECT item_id FROM publications WHERE item_id = ?", [itemId]);
+      if (existing) {
+        await this.#exec(
+          "UPDATE publications SET collection = ?, entry_id = ?, rev = ?, state = ?, written_at = ? WHERE item_id = ?",
+          [link.collection, link.entryId, link.rev, link.state, move.at, itemId],
+        );
+      } else {
+        await this.#exec(
+          "INSERT INTO publications (item_id, collection, entry_id, rev, state, written_at) VALUES (?, ?, ?, ?, ?, ?)",
+          [itemId, link.collection, link.entryId, link.rev, link.state, move.at],
+        );
+      }
       return this.#move(itemId, move);
     });
   }
@@ -361,8 +477,7 @@ export class ContentStore {
   /** Items at checked (oldest updatedAt first, then id), each with its link or none. */
   async draftWork(): Promise<DraftCandidate[]> {
     const rows = await this.#all(
-      `SELECT i.id, i.external_id, i.updated_at, CAST(i.item AS VARCHAR) AS item,
-         p.collection, p.entry_id, p.rev, p.state
+      `SELECT i.id, i.external_id, i.updated_at, CAST(i.item AS VARCHAR) AS item, ${LINK_COLUMNS}
        FROM items i LEFT JOIN publications p ON p.item_id = i.id
        WHERE i.stage = 'checked' ORDER BY i.updated_at, i.id`,
     );
@@ -372,17 +487,124 @@ export class ContentStore {
         externalId: String(row.external_id),
         updatedAt: String(row.updated_at),
         research: JSON.parse(String(row.item)) as ResearchItem,
-        link:
-          row.entry_id === null || row.entry_id === undefined
-            ? undefined
-            : {
-                collection: row.collection as Collection,
-                entryId: String(row.entry_id),
-                rev: String(row.rev),
-                state: row.state as LinkState,
-              },
+        link: linkOf(row),
       }),
     );
+  }
+
+  /**
+   * What a cycle run works on: items at staged or scheduled, events at published, and every item
+   * whose link has a mirrored slot; oldest updatedAt first, then id.
+   */
+  async cycleWork(): Promise<CycleItem[]> {
+    const rows = await this.#all(
+      `SELECT i.id, i.external_id, i.kind, i.title, i.stage, i.updated_at, CAST(i.item AS VARCHAR) AS item, ${LINK_COLUMNS}
+       FROM items i LEFT JOIN publications p ON p.item_id = i.id
+       WHERE i.stage IN ('staged', 'scheduled') OR (i.kind = 'event' AND i.stage = 'published')
+         OR p.mirrored_slot IS NOT NULL
+       ORDER BY i.updated_at, i.id`,
+    );
+    return rows.map(cycleItemOf);
+  }
+
+  /** One item at any stage, with its link. */
+  async cycleItem(id: string): Promise<CycleItem | undefined> {
+    const [row] = await this.#all(
+      `SELECT i.id, i.external_id, i.kind, i.title, i.stage, i.updated_at, CAST(i.item AS VARCHAR) AS item, ${LINK_COLUMNS}
+       FROM items i LEFT JOIN publications p ON p.item_id = i.id WHERE i.id = ?`,
+      [id],
+    );
+    return row ? cycleItemOf(row) : undefined;
+  }
+
+  /**
+   * One transaction: sets the item's slot. A staged item moves to scheduled; a scheduled item stays
+   * scheduled with a history entry. Refused for any other stage, an item without a link, or an item
+   * changed since `ifUnchangedSince`.
+   */
+  recordSlot(id: string, slot: SlotWrite, note: SlotNote): Promise<MoveResult> {
+    return this.#tx(async (): Promise<MoveResult> => {
+      const [row] = await this.#all(
+        "SELECT i.stage, i.updated_at, p.entry_id FROM items i LEFT JOIN publications p ON p.item_id = i.id WHERE i.id = ?",
+        [id],
+      );
+      if (!row) return { ok: false, message: `Item "${id}" not found` };
+      if (note.ifUnchangedSince !== undefined && String(row.updated_at) !== note.ifUnchangedSince) {
+        return { ok: false, message: `Item "${id}" changed since it was read` };
+      }
+      if (row.entry_id === null || row.entry_id === undefined) return { ok: false, message: `Item "${id}" has no entry` };
+      const stage = row.stage as Stage;
+      if (stage === "staged") {
+        const moved = await this.#move(id, { to: "scheduled", actor: note.actor, at: note.at, reason: note.reason });
+        if (!moved.ok) return moved;
+      } else if (stage === "scheduled") {
+        await this.#exec("UPDATE items SET updated_at = ? WHERE id = ?", [note.at, id]);
+        await this.#audit(id, note.at, note.actor, "scheduled", note.reason);
+      } else {
+        return { ok: false, message: `Cannot set a slot for an item at ${stage}` };
+      }
+      await this.#exec("UPDATE publications SET slot = ?, slot_set_by = ?, late = ? WHERE item_id = ?", [
+        slot.at,
+        slot.setBy,
+        slot.late,
+        id,
+      ]);
+      return { ok: true };
+    });
+  }
+
+  /**
+   * One transaction: applies the move, and only if it was allowed records the publication on the
+   * link (its time, the link patch, and no mirror).
+   */
+  recordPublication(id: string, publishedAt: string, patch: LinkPatch, move: MoveRequest): Promise<MoveResult> {
+    return this.#tx(async (): Promise<MoveResult> => {
+      const moved = await this.#move(id, move);
+      if (!moved.ok) return moved;
+      await this.#exec("UPDATE publications SET published_at = ?, mirrored_slot = NULL WHERE item_id = ?", [publishedAt, id]);
+      await this.#patchLink(id, patch);
+      return moved;
+    });
+  }
+
+  /** Changes link facts that are not part of an item change (no audit entry). */
+  updateLink(id: string, patch: LinkPatch): Promise<void> {
+    return this.#tx(() => this.#patchLink(id, patch));
+  }
+
+  async #patchLink(id: string, patch: LinkPatch): Promise<void> {
+    if (patch.mirroredSlot !== undefined) {
+      await this.#exec("UPDATE publications SET mirrored_slot = ? WHERE item_id = ?", [patch.mirroredSlot, id]);
+    }
+    if (patch.rev !== undefined) await this.#exec("UPDATE publications SET rev = ? WHERE item_id = ?", [patch.rev, id]);
+    if (patch.state !== undefined) await this.#exec("UPDATE publications SET state = ? WHERE item_id = ?", [patch.state, id]);
+  }
+
+  /**
+   * Items at scheduled or published whose slot is in `[from, to)` (ascending slot, then id), and the
+   * items at staged (oldest updatedAt first, then id).
+   */
+  calendarItems(from: string, to: string): Promise<{ slotted: CalendarRow[]; unscheduled: CalendarRow[] }> {
+    return this.#tx(async () => {
+      const select = `SELECT i.id, i.external_id, i.title, i.kind, i.stage, p.slot, p.late
+        FROM items i LEFT JOIN publications p ON p.item_id = i.id`;
+      const slotted = await this.#all(
+        `${select} WHERE i.stage IN ('scheduled', 'published') AND p.slot IS NOT NULL AND p.slot >= ? AND p.slot < ?
+         ORDER BY p.slot, i.id`,
+        [from, to],
+      );
+      const unscheduled = await this.#all(`${select} WHERE i.stage = 'staged' ORDER BY i.updated_at, i.id`);
+      const rowOf = (row: Row): CalendarRow => ({
+        itemId: String(row.id),
+        externalId: String(row.external_id),
+        title: String(row.title),
+        kind: row.kind as CalendarRow["kind"],
+        stage: row.stage as Stage,
+        slot: textOrNull(row.slot),
+        late: row.late === true,
+      });
+      return { slotted: slotted.map(rowOf), unscheduled: unscheduled.map(rowOf) };
+    });
   }
 
   /** Items at received (oldest updatedAt first, then id), each with its registered brief, and the published dedupe keys. */
@@ -451,7 +673,8 @@ export class ContentStore {
       [id],
     );
     const events = await this.#all('SELECT "at", actor, stage, reason FROM item_events WHERE item_id = ? ORDER BY id', [id]);
-    const [link] = await this.#all("SELECT collection, entry_id, state FROM publications WHERE item_id = ?", [id]);
+    const [linkRow] = await this.#all(`SELECT ${LINK_COLUMNS} FROM publications p WHERE p.item_id = ?`, [id]);
+    const link = linkRow ? linkOf(linkRow) : undefined;
     return {
       item: {
         id: String(row.id),
@@ -475,7 +698,14 @@ export class ContentStore {
         (e): HistoryEntry => ({ at: String(e.at), actor: String(e.actor), stage: e.stage as Stage, reason: String(e.reason) }),
       ),
       publication: link
-        ? { collection: link.collection as Collection, entryId: String(link.entry_id), state: link.state as LinkState }
+        ? {
+            collection: link.collection,
+            entryId: link.entryId,
+            state: link.state,
+            slot: link.slot,
+            publishedAt: link.publishedAt,
+            late: link.late,
+          }
         : null,
     };
   }

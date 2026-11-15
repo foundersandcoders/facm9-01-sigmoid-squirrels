@@ -1,9 +1,19 @@
 /**
- * The EmDash publisher: the publisher port over the EmDash REST API. Every write asks for a draft.
+ * The EmDash publisher: the publisher port over the EmDash REST API. Content writes ask for a draft;
+ * schedule, publish and unpublish send no content and are followed by a read for the new `_rev`.
  * Hides the paths, the bearer token, the answer envelope, 409 and 404, and term lookup. Error
  * messages never carry the token.
  */
-import type { CreateDraftInput, CreatedDraft, Publisher, UpdateDraftInput, UpdatedDraft } from "./publisher";
+import type {
+  CreateDraftInput,
+  CreatedDraft,
+  EntryRef,
+  EntryState,
+  EntryWrite,
+  Publisher,
+  UpdateDraftInput,
+  UpdatedDraft,
+} from "./publisher";
 
 /** The site on localhost at its default port (`SITE_PORT`, default 4321). */
 export const DEFAULT_EMDASH_URL = "http://localhost:4321";
@@ -141,5 +151,42 @@ export function createEmdashPublisher(options: { fetch: typeof fetch; baseUrl: s
       if (!answer.ok) throw refusal(answer, "PUT", path);
       return { outcome: "updated", rev: revOf(answer, "PUT", path) };
     },
+
+    readEntry,
+
+    schedule: (ref, at) => write(ref, "POST", "/schedule", { scheduledAt: at }),
+    clearSchedule: (ref) => write(ref, "DELETE", "/schedule"),
+    publish: (ref) => write(ref, "POST", "/publish"),
+    unpublish: (ref) => write(ref, "POST", "/unpublish"),
   };
+
+  async function readEntry(ref: EntryRef): Promise<EntryState> {
+    const path = entryPath(ref);
+    const answer = await request("GET", path);
+    if (answer.status === 404) return { found: false };
+    if (!answer.ok) throw refusal(answer, "GET", path);
+    const item = objectAt(objectAt(answer.body, "data"), "item");
+    const raw = objectAt(item, "status");
+    const status = raw === "published" || raw === "scheduled" ? raw : "draft";
+    const scheduledAt = objectAt(item, "scheduledAt");
+    return {
+      found: true,
+      status,
+      scheduledAt: typeof scheduledAt === "string" && scheduledAt !== "" ? scheduledAt : null,
+      rev: revOf(answer, "GET", path),
+    };
+  }
+
+  /** One write to an entry's sub-route, then a read for the new `_rev` (the write answers none). */
+  async function write(ref: EntryRef, method: string, suffix: string, body?: unknown): Promise<EntryWrite> {
+    const path = `${entryPath(ref)}${suffix}`;
+    const answer = await request(method, path, body);
+    if (answer.status === 404) return { outcome: "not_found" };
+    if (!answer.ok) throw refusal(answer, method, path);
+    const state = await readEntry(ref);
+    if (!state.found) return { outcome: "not_found" };
+    return { outcome: "done", rev: state.rev };
+  }
 }
+
+const entryPath = (ref: EntryRef) => `/_emdash/api/content/${seg(ref.collection)}/${seg(ref.entryId)}`;

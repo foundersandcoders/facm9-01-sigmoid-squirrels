@@ -308,6 +308,6 @@ describe("a database file made before the publisher (C34)", () => {
     const again = createApp(reopened, { now: clockFrom("2030-05-02T10:00:00.000Z"), newId: idsFrom("again") });
     const after = await body<DetailWithPublication>(again, "/api/items/old-1");
     expect(after.item.stage).toBe("staged");
-    expect(after.publication).toEqual({ collection: "news", entryId, state: "draft" });
+    expect(after.publication).toEqual({ collection: "news", entryId, state: "draft", slot: null, publishedAt: null, late: false });
   });
 });
