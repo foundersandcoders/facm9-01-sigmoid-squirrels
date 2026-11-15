@@ -18,6 +18,8 @@
     "factory": "tsx cli/bin.ts",
     "site:dev": "pnpm --filter site run dev",
     "content:server": "tsx apps/content/src/main.ts",
+    "platform:dev": "tsx apps/platform/src/main.ts",
+    "platform:e2e": "vitest run --config apps/platform/vitest.e2e.config.ts",
     "content": "tsx apps/content/src/bin.ts",
     "contract:schema": "tsx packages/research-contract/scripts/generate-json-schema.ts"
   },

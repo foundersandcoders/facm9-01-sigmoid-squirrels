@@ -12,7 +12,19 @@ export const DEFAULT_REGION_PATH = "apps/site/config/region.json";
 
 type Env = Record<string, string | undefined>;
 
-const isMissing = (error: unknown) => (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
+export const DEFAULT_PORT = 8788;
+
+/** The content server's port: CONTENT_PORT when set (a whole number 0..65535), otherwise 8788. */
+export function contentPort(env: Env): number {
+  const raw = env.CONTENT_PORT ?? String(DEFAULT_PORT);
+  const port = /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new Error(`CONTENT_PORT must be a whole number from 0 to 65535 (got "${raw}")`);
+  }
+  return port;
+}
+
+const isMissing =(error: unknown) => (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
 
 /** The slot configuration; the defaults when the file is missing. Anything else wrong throws `SlotConfigError`. */
 export async function loadSlotConfig(env: Env, cwd: string): Promise<SlotConfig> {

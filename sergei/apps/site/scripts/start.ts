@@ -7,9 +7,10 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { RegionConfigError, loadRegion } from "../src/lib/region";
-import { assertPortFree, ensureSecrets, sitePort } from "../src/lib/site-env";
+import { assertPortFree, ensureSecrets, siteDataDir, sitePort } from "../src/lib/site-env";
 
-const DATA_DIR = "data";
+// SITE_DATA_DIR, default ./data. Must match the folder astro.config.mjs reads (it calls siteDataDir too).
+const DATA_DIR = siteDataDir(process.env, process.cwd());
 // IPv4 explicitly: with "localhost" Astro may bind only ::1, which Node's http client (127.0.0.1) cannot reach.
 // Must match server.host in astro.config.mjs.
 const HOST = "127.0.0.1";

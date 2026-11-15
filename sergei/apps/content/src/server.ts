@@ -7,9 +7,9 @@ import { createEmdashPublisher } from "./emdash-publisher";
 import type { Publisher } from "./publisher";
 import type { SlotConfig } from "./slot-calendar";
 import { ContentStore } from "./store";
-import { createUrlChecker, DEFAULT_URL_TIMEOUT_MS } from "./url-checker";
+import { createUrlChecker, DEFAULT_URL_TIMEOUT_MS, type UrlChecker } from "./url-checker";
 
-export const DEFAULT_PORT = 8788;
+export { DEFAULT_PORT } from "./config";
 export const DEFAULT_DB = "data/content.duckdb";
 export const DEFAULT_CYCLE_INTERVAL_MS = 60_000;
 const HOSTNAME = "127.0.0.1";
@@ -34,14 +34,18 @@ export async function startServer(options: {
   slots?: SlotConfig;
   timeZone?: string;
   now?: () => Date;
+  /** Used instead of the real URL checker when given (a test over invented hosts). */
+  checkUrl?: UrlChecker;
   /** The cycle timer: a cycle run every `intervalMs` (0: no timer). No timer without a publisher. */
   cycle?: { intervalMs: number; every?: Every; log?: (text: string) => void };
 }): Promise<{ port: number; address: string; close: () => Promise<void> }> {
   const store = await ContentStore.open(options.dbPath);
-  const checkUrl = createUrlChecker({
-    fetch: globalThis.fetch,
-    timeoutMs: options.urlTimeoutMs ?? DEFAULT_URL_TIMEOUT_MS,
-  });
+  const checkUrl =
+    options.checkUrl ??
+    createUrlChecker({
+      fetch: globalThis.fetch,
+      timeoutMs: options.urlTimeoutMs ?? DEFAULT_URL_TIMEOUT_MS,
+    });
   const publisher =
     options.publisher ??
     (options.emdash

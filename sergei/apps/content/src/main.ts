@@ -10,15 +10,16 @@
  */
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { loadSlotConfig, loadTimeZone } from "./config";
+import { contentPort, loadSlotConfig, loadTimeZone } from "./config";
 import { DEFAULT_EMDASH_URL } from "./emdash-publisher";
-import { DEFAULT_CYCLE_INTERVAL_MS, DEFAULT_DB, DEFAULT_PORT, startServer } from "./server";
+import { DEFAULT_CYCLE_INTERVAL_MS, DEFAULT_DB, startServer } from "./server";
 import { DEFAULT_URL_TIMEOUT_MS } from "./url-checker";
 
-const rawPort = process.env.CONTENT_PORT ?? String(DEFAULT_PORT);
-const port = /^\d+$/.test(rawPort) ? Number(rawPort) : Number.NaN;
-if (!Number.isInteger(port) || port < 0 || port > 65535) {
-  console.error(`CONTENT_PORT must be a whole number from 0 to 65535 (got "${rawPort}")`);
+let port: number;
+try {
+  port = contentPort(process.env);
+} catch (error) {
+  console.error((error as Error).message);
   process.exit(1);
 }
 
