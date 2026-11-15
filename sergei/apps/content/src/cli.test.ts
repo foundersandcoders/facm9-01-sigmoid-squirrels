@@ -6,6 +6,8 @@ import { demoBrief, validBatches } from "../../../packages/research-contract/fix
 import { createApp } from "./app";
 import type { UrlAnswer } from "./checks";
 import { runCli, type ContentIo } from "./cli";
+import { createFakePublisher, type FakeCall, type FakePublisher } from "./fake-publisher";
+import type { Publisher } from "./publisher";
 import { ContentStore } from "./store";
 import type { UrlChecker } from "./url-checker";
 
@@ -34,7 +36,9 @@ function batchOf(...items: unknown[]) {
 
 const stores: ContentStore[] = [];
 
-async function openTestApp(deps: { now?: () => Date; checkUrl?: UrlChecker } = {}): Promise<App> {
+async function openTestApp(
+  deps: { now?: () => Date; checkUrl?: UrlChecker; publisher?: Publisher } = {},
+): Promise<App> {
   const store = await ContentStore.open(":memory:");
   stores.push(store);
   let ticks = 0;
@@ -67,11 +71,13 @@ async function harness(
     fetch?: ContentIo["fetch"];
     now?: () => Date;
     checkUrl?: UrlChecker;
+    publisher?: Publisher;
   } = {},
 ): Promise<Harness> {
   const app = await openTestApp({
     ...(options.now ? { now: options.now } : {}),
     ...(options.checkUrl ? { checkUrl: options.checkUrl } : {}),
+    ...(options.publisher ? { publisher: options.publisher } : {}),
   });
   const calls: Harness["calls"] = [];
   const out: string[] = [];
@@ -491,5 +497,141 @@ describe("usage lists the new commands", () => {
     const text = [...h.out, ...h.err].join("\n");
     expect(text).toMatch(/\bcheck\b/);
     expect(text).toContain("brief <file>");
+  });
+});
+
+// ---- CP-05: draft ------------------------------------------------------------------------------
+
+const EVENT_ID = "news-example-lantern-evening-2030";
+
+function mayClock(): () => Date {
+  let ticks = 0;
+  return () => new Date(Date.parse("2030-05-02T09:00:00.000Z") + 1000 * ticks++);
+}
+
+/** A harness with the fake publisher whose two mixed items are at checked; null means no publisher. */
+async function draftHarness(publisher: FakePublisher | null = createFakePublisher()): Promise<Harness> {
+  const h = await harness({
+    files: {
+      "brief.json": JSON.stringify(demoBrief()),
+      "batch.json": JSON.stringify(fixture("mixed")),
+      "resend.json": JSON.stringify(batchOf(mixedItem("event", { summary: "Changed by the scout." }))),
+    },
+    now: mayClock(),
+    checkUrl: async () => ({ status: 200 }),
+    ...(publisher ? { publisher } : {}),
+  });
+  expect(await h.run("brief", "brief.json")).toBe(0);
+  expect(await h.run("ingest", "batch.json")).toBe(0);
+  expect(await h.run("check")).toBe(0);
+  expect(h.text()).toMatch(/2 items: 2 checked, 0 rejected/);
+  h.out.length = 0;
+  h.err.length = 0;
+  h.calls.length = 0;
+  return h;
+}
+
+describe("content draft (C28)", () => {
+  it("posts a draft run with the actor and prints a line per item and a count line", async () => {
+    const publisher = createFakePublisher();
+    const h = await draftHarness(publisher);
+    expect(await h.run("draft", "--actor", "editor-1")).toBe(0);
+
+    expect(h.calls).toHaveLength(1);
+    expect(h.calls[0]?.method).toBe("POST");
+    expect(new URL(h.calls[0]?.url as string).pathname).toBe("/api/drafts");
+    expect(h.calls[0]?.headers.get("x-content-actor")).toBe("editor-1");
+
+    const printed = lines(h.text());
+    for (const [externalId, collection] of [
+      [EVENT_ID, "events"],
+      [LIVE_NEWS_ID, "news"],
+    ] as const) {
+      const entryId = publisher.entries(collection)[0]?.entryId as string;
+      expect(entryId).toBeDefined();
+      const line = printed.find((candidate) => candidate.includes(externalId));
+      expect(line).toBeDefined();
+      expect(line).toContain("created");
+      expect(line).toContain(collection);
+      expect(line).toContain(entryId);
+    }
+    expect(printed.some((line) => /2 items: 2 created, 0 updated, 0 conflict, 0 failed/.test(line))).toBe(true);
+  });
+
+  it("prints the run's document with --json", async () => {
+    const h = await draftHarness();
+    expect(await h.run("draft", "--json")).toBe(0);
+    expect(h.out).toHaveLength(1);
+    const doc = JSON.parse(h.out[0] as string);
+    expect(Object.keys(doc).sort()).toEqual(["conflicts", "created", "failed", "results", "updated"]);
+    expect(doc).toMatchObject({ created: 2, updated: 0, conflicts: 0, failed: 0 });
+    expect(doc.results).toHaveLength(2);
+  });
+});
+
+describe("content draft exit codes (C29)", () => {
+  it("exits 0 for a run whose only result is a conflict", async () => {
+    const publisher = createFakePublisher();
+    const h = await draftHarness(publisher);
+    expect(await h.run("draft")).toBe(0);
+    const entry = publisher.entries("events")[0];
+    if (!entry) throw new Error("no entry");
+    publisher.editAsEditor(entry.entryId, { ...entry.data, title: "Editor's title" });
+    expect(await h.run("ingest", "resend.json")).toBe(0);
+    expect(await h.run("check")).toBe(0);
+    h.out.length = 0;
+
+    expect(await h.run("draft")).toBe(0);
+    const printed = lines(h.text());
+    const line = printed.find((candidate) => candidate.includes(EVENT_ID));
+    expect(line).toContain("conflict");
+    expect(line).toContain(entry.entryId);
+    expect(printed.some((candidate) => /1 items?: 0 created, 0 updated, 1 conflict, 0 failed/.test(candidate))).toBe(
+      true,
+    );
+  });
+
+  it("exits 1 when an item fails and still prints the lines", async () => {
+    const publisher = createFakePublisher();
+    publisher.beforeCall = (call: FakeCall) => {
+      if (call.op === "createDraft" && call.input.collection === "events") {
+        throw new Error("EmDash answered 401 to POST /_emdash/api/content/events");
+      }
+    };
+    const h = await draftHarness(publisher);
+    expect(await h.run("draft")).toBe(1);
+    const printed = lines(h.text());
+    const failed = printed.find((candidate) => candidate.includes(EVENT_ID));
+    expect(failed).toContain("failed");
+    expect(failed).toContain("EmDash answered 401 to POST /_emdash/api/content/events");
+    expect(printed.find((candidate) => candidate.includes(LIVE_NEWS_ID))).toContain("created");
+    expect(printed.some((candidate) => /2 items: 1 created, 0 updated, 0 conflict, 1 failed/.test(candidate))).toBe(
+      true,
+    );
+  });
+
+  it("exits 1 and still prints the document with --json when an item fails", async () => {
+    const publisher = createFakePublisher();
+    publisher.beforeCall = () => {
+      throw new Error("fetch failed");
+    };
+    const h = await draftHarness(publisher);
+    expect(await h.run("draft", "--json")).toBe(1);
+    expect(h.out).toHaveLength(1);
+    expect(JSON.parse(h.out[0] as string)).toMatchObject({ created: 0, failed: 2 });
+  });
+
+  it("exits 1 with the error text when the app has no publisher", async () => {
+    const h = await draftHarness(null);
+    expect(await h.run("draft")).toBe(1);
+    expect(h.err.join("\n")).toContain("EMDASH_TOKEN");
+  });
+});
+
+describe("usage lists draft (C30)", () => {
+  it("names content draft in --help", async () => {
+    const h = await harness();
+    expect(await h.run("--help")).toBe(0);
+    expect([...h.out, ...h.err].join("\n")).toContain("content draft");
   });
 });

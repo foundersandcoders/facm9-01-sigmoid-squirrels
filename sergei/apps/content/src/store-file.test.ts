@@ -9,6 +9,7 @@ import type { IngestResponse } from "../../../packages/research-contract/src/ind
 import { demoBrief, validBatches } from "../../../packages/research-contract/fixtures/index";
 import { createApp } from "./app";
 import type { UrlAnswer } from "./checks";
+import { createFakePublisher } from "./fake-publisher";
 import { ContentStore } from "./store";
 
 type App = ReturnType<typeof createApp>;
@@ -213,5 +214,100 @@ describe("a database file made before the editorial checks (C36)", () => {
 
     const status = await body<{ rejections: { id: string }[] }>(app, "/api/status");
     expect(status.rejections.map((r) => r.id)).toEqual(["old-1"]);
+  });
+});
+
+// The CP-04 schema as it is on the base branch, so a file can be made the way the checks' server made it.
+const CP04_SCHEMA = `${CP03_SCHEMA}
+ALTER TABLE items ADD COLUMN IF NOT EXISTS failures JSON;
+CREATE TABLE IF NOT EXISTS briefs (
+  brief_id VARCHAR NOT NULL,
+  brief JSON NOT NULL,
+  stored_at VARCHAR NOT NULL
+);
+`;
+
+type DetailWithPublication = {
+  item: { stage: string; sources: unknown };
+  history: unknown[];
+  publication: { collection: string; entryId: string; state: string } | null;
+};
+
+describe("a database file made before the publisher (C34)", () => {
+  it("gains links without losing the stored item, and keeps a link after reopening", async () => {
+    const path = join(folder, "cp04.duckdb");
+    const mixed = fixture("mixed");
+    const news = mixed.items.find((item) => item.kind === "news");
+    if (!news) throw new Error("no news item");
+    const first = news.sources[0];
+    if (!first) throw new Error("no source");
+    const receivedAt = "2030-05-02T08:00:00.000Z";
+    const checkedAt = "2030-05-02T08:30:00.000Z";
+
+    const old = await DuckDBInstance.create(path);
+    const conn = await old.connect();
+    await conn.run(CP04_SCHEMA);
+    await conn.run(
+      `INSERT INTO items (id, external_id, kind, stage, brief_id, region_slug, title, dedupe_key, item, created_at, updated_at)
+       VALUES (?, ?, 'news', 'checked', ?, ?, ?, ?, ?::JSON, ?, ?)`,
+      [
+        "old-1",
+        news.externalId,
+        mixed.briefId,
+        news.regionSlug,
+        news.title,
+        `news|${first.url}`,
+        JSON.stringify({ ...news, sources: [first] }),
+        receivedAt,
+        checkedAt,
+      ],
+    );
+    await conn.run(
+      "INSERT INTO sources (item_id, position, url, title, publisher, retrieved_at, excerpt) VALUES (?, 0, ?, ?, ?, ?, ?)",
+      ["old-1", first.url, first.title, first.publisher, first.retrievedAt, first.excerpt],
+    );
+    await conn.run(`INSERT INTO item_events (item_id, "at", actor, stage, reason) VALUES (?, ?, ?, 'received', ?)`, [
+      "old-1",
+      receivedAt,
+      "news-scout",
+      `Received in brief ${mixed.briefId}`,
+    ]);
+    await conn.run(`INSERT INTO item_events (item_id, "at", actor, stage, reason) VALUES (?, ?, ?, 'checked', ?)`, [
+      "old-1",
+      checkedAt,
+      "editor-1",
+      "Passed every check",
+    ]);
+    conn.closeSync();
+    old.closeSync();
+
+    const store = await ContentStore.open(path);
+    stores.push(store);
+    const publisher = createFakePublisher();
+    const app = createApp(store, { now: clockFrom("2030-05-02T09:00:00.000Z"), newId: idsFrom("new"), publisher });
+
+    const detail = await body<DetailWithPublication>(app, "/api/items/old-1");
+    expect(detail.item.stage).toBe("checked");
+    expect(detail.item.sources).toEqual([first]);
+    expect(detail.history).toEqual([
+      { at: receivedAt, actor: "news-scout", stage: "received", reason: `Received in brief ${mixed.briefId}` },
+      { at: checkedAt, actor: "editor-1", stage: "checked", reason: "Passed every check" },
+    ]);
+    expect(detail.publication).toBeNull();
+
+    const run = await app.request("/api/drafts", { method: "POST" });
+    expect(run.status).toBe(200);
+    const doc = (await run.json()) as { results: { itemId: string; outcome: string; entryId?: string }[] };
+    expect(doc.results).toEqual([expect.objectContaining({ itemId: "old-1", outcome: "created" })]);
+    const entryId = doc.results[0]?.entryId;
+    expect(entryId).toBe(publisher.entries("news")[0]?.entryId);
+    store.close();
+
+    const reopened = await ContentStore.open(path);
+    stores.push(reopened);
+    const again = createApp(reopened, { now: clockFrom("2030-05-02T10:00:00.000Z"), newId: idsFrom("again") });
+    const after = await body<DetailWithPublication>(again, "/api/items/old-1");
+    expect(after.item.stage).toBe("staged");
+    expect(after.publication).toEqual({ collection: "news", entryId, state: "draft" });
   });
 });

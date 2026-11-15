@@ -31,10 +31,19 @@ export interface StoredItem {
   failures: CheckFailure[];
 }
 
+/** The item's link to its EmDash entry, without the `_rev`. */
+export interface PublicationDoc {
+  collection: "events" | "news";
+  entryId: string;
+  state: "draft" | "conflict";
+}
+
 /** GET /api/items/:id */
 export interface ItemDetail {
   item: StoredItem;
   history: HistoryEntry[];
+  /** `null` when the item was never sent to EmDash. */
+  publication: PublicationDoc | null;
 }
 
 export interface ItemSummary {
@@ -80,6 +89,28 @@ export interface CheckRunDoc {
   results: CheckResult[];
   checked: number;
   rejected: number;
+}
+
+export type DraftOutcome = "created" | "updated" | "conflict" | "failed";
+
+export interface DraftResult {
+  itemId: string;
+  externalId: string;
+  outcome: DraftOutcome;
+  /** Absent only when a create failed. */
+  collection?: "events" | "news";
+  entryId?: string;
+  /** Only when the outcome is "failed". */
+  error?: string;
+}
+
+/** POST /api/drafts */
+export interface DraftRunDoc {
+  results: DraftResult[];
+  created: number;
+  updated: number;
+  conflicts: number;
+  failed: number;
 }
 
 /** POST /api/briefs */

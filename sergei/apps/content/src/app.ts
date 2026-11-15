@@ -17,12 +17,15 @@ import {
   FALLBACK_ACTOR,
   type BriefDoc,
   type CheckRunDoc,
+  type DraftRunDoc,
   type ErrorDoc,
   type ItemList,
   type StatusDoc,
 } from "./api";
 import { runChecks } from "./check-run";
+import { runDrafts } from "./draft-run";
 import { isStage } from "./lifecycle";
+import type { Publisher } from "./publisher";
 import type { ContentStore, IngestEntry } from "./store";
 import type { UrlChecker } from "./url-checker";
 
@@ -31,6 +34,8 @@ export interface AppDeps {
   newId?: () => string;
   /** How source URLs are asked. Without one, every URL answers an error, so the app never calls the network. */
   checkUrl?: UrlChecker;
+  /** Where draft runs write. Without one, `POST /api/drafts` answers 503. */
+  publisher?: Publisher;
 }
 
 const NO_URL_CHECKER: UrlChecker = async () => ({ error: "No URL checker configured" });
@@ -42,7 +47,7 @@ const MAX_LIMIT = 500;
 
 class HttpError extends Error {
   constructor(
-    readonly status: 400 | 404,
+    readonly status: 400 | 404 | 503,
     message: string,
   ) {
     super(message);
@@ -83,6 +88,12 @@ export function createApp(store: ContentStore, deps: AppDeps = {}): Hono {
   app.post("/api/checks", async (c) => {
     const actor = actorOf(c.req.header(ACTOR_HEADER));
     return c.json<CheckRunDoc>(await runChecks(store, { now, checkUrl, actor }));
+  });
+
+  app.post("/api/drafts", async (c) => {
+    const actor = actorOf(c.req.header(ACTOR_HEADER));
+    if (!deps.publisher) throw new HttpError(503, "No publisher configured: set EMDASH_TOKEN");
+    return c.json<DraftRunDoc>(await runDrafts(store, { now, publisher: deps.publisher, actor }));
   });
 
   app.post("/api/briefs", async (c) => {
