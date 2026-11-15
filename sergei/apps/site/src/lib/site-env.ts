@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
-import { join } from "node:path";
+import { join, resolve as resolvePath } from "node:path";
 
 const DEFAULT_PORT = 4321;
 
@@ -64,13 +64,18 @@ export function ensureSecrets(opts: {
   return result;
 }
 
-/** Rejects with an error naming the port when something already listens on it. */
-export function assertPortFree(port: number, host = "localhost"): Promise<void> {
+/** The site's data folder (database, uploads, secrets): SITE_DATA_DIR when set, otherwise `data`, absolute from `cwd`. */
+export function siteDataDir(env: Record<string, string | undefined>, cwd: string): string {
+  return resolvePath(cwd, env.SITE_DATA_DIR || "data");
+}
+
+/** Rejects with an error naming the port, and the variable that sets it, when something already listens on it. */
+export function assertPortFree(port: number, host = "localhost", variable = "SITE_PORT"): Promise<void> {
   return new Promise((resolve, reject) => {
     const server = createServer();
     server.once("error", (error: Error) => {
       const reason = (error as NodeJS.ErrnoException).code === "EADDRINUSE" ? "is already in use" : `cannot be opened (${error.message})`;
-      reject(new Error(`Port ${port} on ${host} ${reason}; set SITE_PORT to a free port`));
+      reject(new Error(`Port ${port} on ${host} ${reason}; set ${variable} to a free port`));
     });
     server.listen({ port, host, exclusive: true }, () => {
       server.close(() => resolve());

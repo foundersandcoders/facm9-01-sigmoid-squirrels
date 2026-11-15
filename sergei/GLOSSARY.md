@@ -12,6 +12,17 @@ _Avoid_: past event, expired event, old event
 A published event that is not an ended event; it includes an event that has started and is still going on.
 _Avoid_: future event, current event
 
+**Platform**:
+The site and the content server run together, the content server writing to that site.
+_Avoid_: stack, system
+
+**Start command**:
+The one command that starts the platform and stops both parts together.
+
+**End-to-end test**:
+The test that takes fixture batches from ingest to published pages on a platform it starts itself.
+_Avoid_: integration test (a test of one part against a real EmDash), browser test (the factory's)
+
 ## Research contract
 
 **Research contract**:
