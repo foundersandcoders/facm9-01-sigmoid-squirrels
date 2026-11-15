@@ -761,6 +761,18 @@ describe("after the PR: the factory never merges", () => {
     expect(fakes.ready.at(-1)).toMatchObject({ ready: true });
   });
 
+  it("waits for CI to register its checks before marking a PR ready, then marks a repo without CI ready", async () => {
+    fakes.pr.checkCount = 0;
+    fakes.mergeWhenReady = false;
+    const task = await newTask();
+    expect((await drive(task.id)).at(-1)).toBe("awaiting_merge");
+    // Just pushed and no checks yet: not ready.
+    expect(fakes.ready.filter((r) => r.ready)).toEqual([]);
+    clock += 130_000;
+    await orch.step(task.id);
+    expect(fakes.ready.at(-1)).toMatchObject({ ready: true });
+  });
+
   it("rides out a GitHub outage while watching the PR, and carries on once it passes", async () => {
     fakes.mergeWhenReady = false;
     const task = await newTask();

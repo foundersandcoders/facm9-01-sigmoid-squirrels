@@ -67,6 +67,9 @@ function statusOf(url: string): Promise<number> {
  * Stage the whole change, but never installed packages: a project whose .gitignore only ignores the top-level
  * node_modules would otherwise get pnpm's symlinks in nested packages committed.
  */
+/** Files whose diff the escape-hatch check reads: scripts, and components that hold TypeScript. */
+const CODE_FILE = /\.((c|m)?(t|j)sx?|astro|vue|svelte)$/;
+
 const ADD_ALL = ["git", "add", "-A", "--", ".", ":(exclude,glob)**/node_modules/**"];
 
 const DEPENDENCY_FILE = new RegExp(`(^|/)(${["package.json", "pnpm-workspace.yaml", ...Object.values(LOCKFILES)].map((f) => f.replace(/\./g, "\\.")).join("|")})$`);
@@ -420,9 +423,10 @@ export function createEffects(config: EffectsConfig): Effects {
         steps.push({ name: "lint", ok: r.code === 0, output: tail(`${r.stdout}\n${r.stderr}`) });
       }
 
-      // Escape hatches the change adds.
+      // Escape hatches the change adds, in code only: prose such as "Error mode: any other outcome" in a doc is not one.
       const mb = await mergeBase(worktree);
-      const hatches = addedHatches(await must(["git", "diff", "--cached", "--relative", mb], worktree));
+      const code = changes.map((c) => c.path).filter((p) => CODE_FILE.test(p));
+      const hatches = code.length ? addedHatches(await must(["git", "diff", "--cached", "--relative", mb, "--", ...code], worktree)) : [];
       steps.push({ name: "escape hatches", ok: hatches.length === 0, output: hatches.length ? `The change adds: ${hatches.join(", ")}.` : "" });
 
       // Types: only errors that are not already on the merge base count, shown without the base's.
@@ -580,6 +584,6 @@ export function parsePrStatus(raw: string): PrStatus {
   const failures = checks.filter((c) => ["FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "ERROR"].includes(c.conclusion ?? c.state ?? "")).map(name);
   if (failures.length) return { ...base, checks: "fail", failures };
   const pending = checks.some((c) => (c.status && c.status !== "COMPLETED") || c.state === "PENDING" || c.state === "EXPECTED");
-  if (pending || view.mergeable === "UNKNOWN") return { ...base, checks: "pending", failures: [] };
-  return { ...base, checks: "pass", failures: [] };
+  if (pending || view.mergeable === "UNKNOWN") return { ...base, checks: "pending", checkCount: checks.length, failures: [] };
+  return { ...base, checks: "pass", checkCount: checks.length, failures: [] };
 }

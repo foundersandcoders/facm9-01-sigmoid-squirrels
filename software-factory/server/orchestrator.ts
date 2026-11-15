@@ -55,6 +55,8 @@ export type PrStatus = {
   isDraft: boolean;
   headSha: string;
   checks: "pass" | "fail" | "pending";
+  /** How many checks GitHub reports. Zero right after a push can mean CI has not registered its run yet. */
+  checkCount?: number;
   failures: string[];
   /** The branch conflicts with the base branch. */
   conflicting: boolean;
@@ -132,6 +134,8 @@ export interface OrchestratorConfig {
   /** The branch PRs target, named in the review and PR prompts (default "main"). */
   baseBranch?: string;
   tickMs: number;
+  /** How long after a push a PR with no checks at all still counts as waiting for CI. Default two minutes. */
+  checksGraceMs?: number;
   now?: () => Date;
 }
 
@@ -772,6 +776,10 @@ export class Orchestrator {
       return this.fail(task, "awaiting_merge", `Checks failed on PR #${pr}`, status.failures.map((f) => `A check failed on the pull request: ${f}`));
     }
     if (status.checks === "pending") return this.wait(task);
+    // No checks at all just after a push: CI may not have registered its run yet, so wait a little before
+    // calling the PR green. A repository without CI is marked ready once the grace period has passed.
+    const grace = this.config.checksGraceMs ?? 120_000;
+    if (status.checkCount === 0 && this.now().getTime() - since < grace) return this.wait(task);
     if (status.isDraft || !task.context.readyAt) {
       const risk = task.context.risk?.level === "high" ? "high" : "low";
       await this.effects.setReady(worktree, pr, true);

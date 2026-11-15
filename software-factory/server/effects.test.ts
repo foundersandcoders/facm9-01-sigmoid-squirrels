@@ -46,7 +46,7 @@ describe("parsers", () => {
   it("read the PR: state, draft, conflicts, checks (none pass, pending waits, a failure fails) and change requests", () => {
     const view = (rollup: unknown[], extra: Record<string, unknown> = {}) =>
       JSON.stringify({ state: "OPEN", isDraft: true, headRefOid: "abc", mergeable: "MERGEABLE", statusCheckRollup: rollup, reviews: [], ...extra });
-    expect(parsePrStatus(view([]))).toEqual({ state: "OPEN", isDraft: true, headSha: "abc", checks: "pass", failures: [], changesRequested: [], conflicting: false });
+    expect(parsePrStatus(view([]))).toEqual({ state: "OPEN", isDraft: true, headSha: "abc", checks: "pass", checkCount: 0, failures: [], changesRequested: [], conflicting: false });
     expect(parsePrStatus(view([{ name: "ci", status: "IN_PROGRESS" }])).checks).toBe("pending");
     expect(parsePrStatus(view([{ name: "ci", status: "COMPLETED", conclusion: "FAILURE" }]))).toMatchObject({ checks: "fail", failures: ["ci"] });
     expect(parsePrStatus(view([{ context: "deploy", state: "ERROR" }]))).toMatchObject({ checks: "fail", failures: ["deploy"] });
@@ -218,6 +218,15 @@ describe("git and the gate, against a real repository", () => {
     const result = await fx.gate(worktree, await fx.diff(worktree));
     expect(result.steps.find((s) => s.name === "escape hatches")).toMatchObject({ ok: false, output: "The change adds: 1 more `as any`." });
     rmSync(join(worktree, "src", "c.ts"));
+  });
+
+  it("does not count words in docs as escape hatches", async () => {
+    const fx = createEffects(config);
+    const { worktree } = await fx.createWorktree(task);
+    writeFileSync(join(worktree, "notes.md"), "Error mode: any other outcome rejects. We never cast as any.\n");
+    const result = await fx.gate(worktree, await fx.diff(worktree));
+    expect(result.steps.find((s) => s.name === "escape hatches")?.ok).toBe(true);
+    rmSync(join(worktree, "notes.md"));
   });
 
   it("moves the change onto a moved base as one patch, leaving conflict markers in conflicting files", async () => {
