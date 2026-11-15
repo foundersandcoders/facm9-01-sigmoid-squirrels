@@ -1,0 +1,194 @@
+/**
+ * The `content` CLI: a thin client of the content server, for operators and agents.
+ *
+ * - `--json` prints exactly one JSON document on stdout, also for errors (`{"error": "..."}`).
+ * - Exit codes: 0 ok, 1 failed or unreachable, 2 invalid input (or any invalid item), 3 not found,
+ *   4 conflict, 5 refused.
+ * - Every request sends the actor (`--actor`, `CONTENT_ACTOR`, default "human") as `x-content-actor`.
+ *
+ * Pure: all I/O goes through `ContentIo`, so tests run it against the in-process app.
+ */
+import { parseArgs } from "node:util";
+import type { IngestResponse, IngestResult, Issue } from "../../../packages/research-contract/src/index";
+import { ACTOR_HEADER, type ErrorDoc, type StatusDoc } from "./api";
+import { STAGES } from "./stages";
+
+export interface ContentIo {
+  fetch: (url: string, init?: RequestInit) => Promise<Response>;
+  readFile: (path: string) => Promise<string>;
+  env: Record<string, string | undefined>;
+  out: (text: string) => void;
+  err: (text: string) => void;
+}
+
+export const EXIT = { ok: 0, failed: 1, invalid: 2, notFound: 3, conflict: 4, refused: 5 } as const;
+
+export const DEFAULT_URL = "http://127.0.0.1:8788";
+
+class CliError extends Error {
+  constructor(
+    readonly code: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+const usageError = (message: string) => new CliError(EXIT.invalid, message);
+
+function exitFor(status: number): number {
+  if (status === 400) return EXIT.invalid;
+  if (status === 403) return EXIT.refused;
+  if (status === 404) return EXIT.notFound;
+  if (status === 409) return EXIT.conflict;
+  return EXIT.failed;
+}
+
+type Flags = { json: boolean; help: boolean; url?: string; actor?: string };
+type Api = <T>(method: string, path: string, body?: unknown) => Promise<T>;
+
+interface Command {
+  usage: string;
+  summary: string;
+  args: number;
+  run: (ctx: { api: Api; args: string[]; io: ContentIo }) => Promise<{ data: unknown; text: string; code: number }>;
+}
+
+const issuesText = (issues: Issue[]) => issues.map((i) => `${i.path || "(item)"}: ${i.message}`).join("; ");
+
+function resultLine(r: IngestResult): string {
+  const index = String(r.index).padEnd(2);
+  if (r.status === "accepted") return `${index} accepted   ${r.outcome.padEnd(7)}  ${r.externalId}  ${r.itemId}`;
+  if (r.status === "duplicate") return `${index} duplicate  ${r.externalId}  of ${r.duplicateOf}`;
+  return `${index} invalid    ${r.externalId ?? "-"}  ${issuesText(r.issues)}`;
+}
+
+function ingestText(response: IngestResponse): string {
+  const { results } = response;
+  const count = (status: IngestResult["status"]) => results.filter((r) => r.status === status).length;
+  const outcome = (o: "created" | "updated") => results.filter((r) => r.status === "accepted" && r.outcome === o).length;
+  const total = `${results.length} items: ${count("accepted")} accepted (${outcome("created")} created, ${outcome("updated")} updated), ${count("duplicate")} duplicate, ${count("invalid")} invalid`;
+  return [...results.map(resultLine), total].join("\n");
+}
+
+const COMMANDS: Record<string, Command> = {
+  ingest: {
+    usage: "ingest <file>",
+    summary: "Send a research batch file to the content server",
+    args: 1,
+    run: async ({ api, args, io }) => {
+      const path = args[0] as string;
+      let text: string;
+      try {
+        text = await io.readFile(path);
+      } catch (error) {
+        throw usageError(`Cannot read ${path}: ${(error as Error).message}`);
+      }
+      let batch: unknown;
+      try {
+        batch = JSON.parse(text);
+      } catch {
+        throw usageError(`${path} is not JSON`);
+      }
+      const response = await api<IngestResponse>("POST", "/api/batches", batch);
+      const invalid = response.results.some((r) => r.status === "invalid");
+      return { data: response, text: ingestText(response), code: invalid ? EXIT.invalid : EXIT.ok };
+    },
+  },
+  status: {
+    usage: "status",
+    summary: "Count the stored items in each stage",
+    args: 0,
+    run: async ({ api }) => {
+      const status = await api<StatusDoc>("GET", "/api/status");
+      const width = Math.max(...[...STAGES, "total"].map((s) => s.length)) + 3;
+      const rows = [...STAGES.map((s) => `${s.padEnd(width)}${status.stages[s]}`), `${"total".padEnd(width)}${status.total}`];
+      return { data: status, text: rows.join("\n"), code: EXIT.ok };
+    },
+  },
+};
+
+export function helpText(): string {
+  return [
+    "Usage: content <command> [options]",
+    "",
+    ...Object.values(COMMANDS).map((c) => `  content ${c.usage.padEnd(16)}${c.summary}`),
+    "",
+    "Options for every command:",
+    "  --json            print one JSON document (also for errors)",
+    `  --url <url>       content server (env CONTENT_URL, default ${DEFAULT_URL})`,
+    "  --actor <actor>   who is acting (env CONTENT_ACTOR, default human)",
+    "",
+    "Exit codes: 0 ok, 1 failed or unreachable, 2 invalid input or an invalid item, 3 not found, 4 conflict, 5 refused.",
+  ].join("\n");
+}
+
+function parse(argv: string[]): { positionals: string[]; flags: Flags } {
+  try {
+    const { values, positionals } = parseArgs({
+      args: argv,
+      allowPositionals: true,
+      strict: true,
+      options: {
+        json: { type: "boolean", default: false },
+        help: { type: "boolean", short: "h", default: false },
+        url: { type: "string" },
+        actor: { type: "string" },
+      },
+    });
+    return { positionals, flags: values as Flags };
+  } catch (error) {
+    throw usageError((error as Error).message);
+  }
+}
+
+export async function runCli(argv: string[], io: ContentIo): Promise<number> {
+  const json = argv.includes("--json");
+  const fail = (code: number, message: string): number => {
+    if (json) io.out(JSON.stringify({ error: message }));
+    else io.err(`content: ${message}`);
+    return code;
+  };
+
+  try {
+    const { positionals, flags } = parse(argv);
+    const [name, ...args] = positionals;
+    if (!name || name === "help" || flags.help) {
+      io.out(helpText());
+      return name || flags.help ? EXIT.ok : EXIT.invalid;
+    }
+    const command = COMMANDS[name];
+    if (!command) throw usageError(`Unknown command "${name}". Run "content --help".`);
+    if (args.length !== command.args) throw usageError(`Usage: content ${command.usage}`);
+
+    const actor = flags.actor ?? io.env.CONTENT_ACTOR ?? "human";
+    const base = (flags.url ?? io.env.CONTENT_URL ?? DEFAULT_URL).replace(/\/+$/, "");
+
+    const api: Api = async <T>(method: string, path: string, body?: unknown): Promise<T> => {
+      let res: Response;
+      try {
+        res = await io.fetch(`${base}${path}`, {
+          method,
+          headers: { [ACTOR_HEADER]: actor, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        });
+      } catch (error) {
+        throw new CliError(EXIT.failed, `Cannot reach the content server at ${base}: ${(error as Error).message}`);
+      }
+      const payload = (await res.json().catch(() => null)) as ErrorDoc | null;
+      if (!res.ok) {
+        const message = payload?.error ?? `HTTP ${res.status}`;
+        const detail = payload?.issues?.length ? `: ${issuesText(payload.issues)}` : "";
+        throw new CliError(exitFor(res.status), `${message}${detail}`);
+      }
+      return payload as T;
+    };
+
+    const result = await command.run({ api, args, io });
+    io.out(json ? JSON.stringify(result.data) : result.text);
+    return result.code;
+  } catch (error) {
+    if (error instanceof CliError) return fail(error.code, error.message);
+    return fail(EXIT.failed, (error as Error).message);
+  }
+}

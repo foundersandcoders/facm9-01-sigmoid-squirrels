@@ -1,0 +1,12 @@
+{
+  "name": "content",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "dependencies": {
+    "@content-platform/research-contract": "workspace:*",
+    "@duckdb/node-api": "2.0.0-r.1",
+    "@hono/node-server": "^2.1.6",
+    "hono": "^4.13.16"
+  }
+}
