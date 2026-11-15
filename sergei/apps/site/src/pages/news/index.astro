@@ -1,0 +1,71 @@
+---
+import { getEmDashCollection, getTermsForEntries } from "emdash";
+import Base from "../../layouts/Base.astro";
+import { buildNewsListing, newsEntryIds, readNewsFilter } from "../../lib/news";
+import { loadRegion } from "../../lib/region";
+
+export const prerender = false;
+
+const region = loadRegion();
+const { entries } = await getEmDashCollection("news", { status: "published" });
+const ids = newsEntryIds(entries);
+const [categories, tags] = await Promise.all([
+  getTermsForEntries("news", ids, "category"),
+  getTermsForEntries("news", ids, "tag"),
+]);
+const listing = buildNewsListing({ entries, terms: { categories, tags } }, region, readNewsFilter(Astro.url.searchParams));
+
+Astro.response.headers.set("Cache-Control", "no-store");
+---
+
+<Base title={`News | ${region.name}`}>
+  <h1>News</h1>
+  <nav data-testid="news-filters" aria-label="Filter news">
+    {
+      listing.filtered && (
+        <p class="filters">
+          <a href={listing.clearHref} data-testid="filter-clear">All news</a>
+        </p>
+      )
+    }
+    {
+      listing.categories.length > 0 && (
+        <p class="filters">
+          <span>Categories:</span>
+          {listing.categories.map((option) => (
+            <a data-testid="filter-category" href={option.href} aria-current={option.active ? "true" : undefined}>
+              {option.label}
+            </a>
+          ))}
+        </p>
+      )
+    }
+    {
+      listing.tags.length > 0 && (
+        <p class="filters">
+          <span>Tags:</span>
+          {listing.tags.map((option) => (
+            <a data-testid="filter-tag" href={option.href} aria-current={option.active ? "true" : undefined}>
+              {option.label}
+            </a>
+          ))}
+        </p>
+      )
+    }
+  </nav>
+  {listing.empty === "none" && <p data-testid="news-empty">No news yet.</p>}
+  {listing.empty === "no-match" && <p data-testid="news-empty">No news for this filter.</p>}
+  <ul data-testid="news-list">
+    {
+      listing.items.map((item) => (
+        <li data-testid="news-item">
+          <h2>
+            <a href={item.href}>{item.title}</a>
+          </h2>
+          {item.summary && <p>{item.summary}</p>}
+          {item.date && <time datetime={item.date}>{item.dateText}</time>}
+        </li>
+      ))
+    }
+  </ul>
+</Base>

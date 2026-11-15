@@ -19,6 +19,7 @@ interface SeedTaxonomy {
 }
 interface SeedEntry {
   id?: string;
+  slug?: string;
   status?: string;
   data: Record<string, unknown>;
   taxonomies?: Record<string, string[]>;
@@ -183,5 +184,50 @@ describe("seed: sample content", () => {
       return dateIn("UTC", date) !== dateIn(region.timeZone, date);
     });
     expect(crossesMidnight).toBe(true);
+  });
+});
+
+describe("seed: news pages", () => {
+  const terms = (entry: SeedEntry, name: string): string[] => entry.taxonomies?.[name] ?? [];
+
+  it("every published news entry has a slug, a Portable Text body, a category and a tag", () => {
+    for (const entry of published("news")) {
+      const label = entry.id ?? "entry";
+      expect(nonEmptyString(entry.slug), `${label} slug`).toBe(true);
+      const body = entry.data.body;
+      expect(Array.isArray(body) && body.length > 0, `${label} body`).toBe(true);
+      for (const block of body as Record<string, unknown>[]) {
+        expect(block._type, `${label} block type`).toBe("block");
+        const children = block.children;
+        expect(Array.isArray(children), `${label} block children`).toBe(true);
+        expect(
+          (children as Record<string, unknown>[]).some((child) => nonEmptyString(child.text)),
+          `${label} block text`,
+        ).toBe(true);
+      }
+      expect(terms(entry, "category").length, `${label} category`).toBeGreaterThanOrEqual(1);
+      expect(terms(entry, "tag").length, `${label} tag`).toBeGreaterThanOrEqual(1);
+    }
+  });
+
+  it("published news slugs are unique", () => {
+    const slugs = published("news").map((e) => e.slug);
+    expect(new Set(slugs).size).toBe(slugs.length);
+  });
+
+  it("the transport and free samples are different articles, with different dates", () => {
+    const news = published("news");
+    const inTransport = news.filter((e) => terms(e, "category").includes("transport"));
+    const taggedFree = news.filter((e) => terms(e, "tag").includes("free"));
+    expect(inTransport.length).toBeGreaterThanOrEqual(1);
+    expect(taggedFree.length).toBeGreaterThanOrEqual(1);
+    for (const entry of inTransport) expect(terms(entry, "tag")).not.toContain("free");
+    for (const entry of taggedFree) expect(terms(entry, "category")).not.toContain("transport");
+    const dates = new Set(news.map((e) => e.data.happened_at).filter((d) => d !== undefined));
+    expect(dates.size).toBeGreaterThanOrEqual(2);
+  });
+
+  it("has a draft news entry with a slug", () => {
+    expect(entries("news").some((e) => e.status === "draft" && nonEmptyString(e.slug))).toBe(true);
   });
 });

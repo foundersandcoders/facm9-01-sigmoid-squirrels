@@ -1,0 +1,87 @@
+---
+import { getEmDashEntry, getTermsForEntries } from "emdash";
+import { PortableText } from "emdash/ui";
+import Base from "../../layouts/Base.astro";
+import { buildArticleView, newsEntryIds, type NewsTerms } from "../../lib/news";
+import { loadRegion } from "../../lib/region";
+
+export const prerender = false;
+
+const region = loadRegion();
+const slug = Astro.params.slug ?? "";
+const { entry } = await getEmDashEntry("news", slug);
+let terms: NewsTerms = { categories: new Map(), tags: new Map() };
+if (entry) {
+  const ids = newsEntryIds([entry]);
+  const [categories, tags] = await Promise.all([
+    getTermsForEntries("news", ids, "category"),
+    getTermsForEntries("news", ids, "tag"),
+  ]);
+  terms = { categories, tags };
+}
+const view = buildArticleView(entry, terms, region);
+const found = view !== null && view.slug === slug ? view : null;
+
+Astro.response.headers.set("Cache-Control", "no-store");
+if (found === null) Astro.response.status = 404;
+---
+
+{
+  found === null ? (
+    <Base title={`Article not found | ${region.name}`}>
+      <div data-testid="article-not-found">
+        <h1>Article not found</h1>
+        <a href="/news">All news</a>
+      </div>
+    </Base>
+  ) : (
+    <Base title={`${found.title} | ${region.name}`}>
+      <article data-testid="article">
+        <h1>{found.title}</h1>
+        {found.date && (
+          <time data-testid="article-date" datetime={found.date}>
+            {found.dateText}
+          </time>
+        )}
+        {found.updated && (
+          <p data-testid="article-updated">
+            Updated <time datetime={found.updated.at}>{found.updated.text}</time>
+          </p>
+        )}
+        {found.body && (
+          <div data-testid="article-body">
+            <PortableText value={found.body} />
+          </div>
+        )}
+        {(found.categories.length > 0 || found.tags.length > 0) && (
+          <ul data-testid="article-terms" class="filters">
+            {[...found.categories, ...found.tags].map((term) => (
+              <li>
+                <a href={term.href}>{term.label}</a>
+              </li>
+            ))}
+          </ul>
+        )}
+        {found.sources.length > 0 && (
+          <section data-testid="article-sources">
+            <h2>Sources</h2>
+            <ul>
+              {found.sources.map((source) => (
+                <li>
+                  {source.href ? (
+                    <a href={source.href} rel="noopener noreferrer">
+                      {source.text}
+                    </a>
+                  ) : (
+                    <span>{source.text}</span>
+                  )}
+                  {source.publisher && <span>, {source.publisher}</span>}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+      </article>
+    </Base>
+  )
+}

@@ -230,6 +230,36 @@
           "title": "Sample: new bus route announced",
           "summary": "An invented bus route will link the station and the market square.",
           "happened_at": "2027-05-20T08:00:00Z",
+          "body": [
+            {
+              "_type": "block",
+              "_key": "bus-p1",
+              "style": "normal",
+              "markDefs": [],
+              "children": [
+                {
+                  "_type": "span",
+                  "_key": "bus-p1-s1",
+                  "text": "Sample: an invented bus route will run every twenty minutes between the station and the market square from next month.",
+                  "marks": []
+                }
+              ]
+            },
+            {
+              "_type": "block",
+              "_key": "bus-p2",
+              "style": "normal",
+              "markDefs": [],
+              "children": [
+                {
+                  "_type": "span",
+                  "_key": "bus-p2-s1",
+                  "text": "The made-up operator says the route will stop at the hospital and the library, and that children travel free at weekends.",
+                  "marks": []
+                }
+              ]
+            }
+          ],
           "sources": [
             {
               "url": "https://example.org/sample/bus-route",
@@ -250,6 +280,36 @@
           "title": "Sample: library reopens after repairs",
           "summary": "An invented library reopens with longer opening hours.",
           "happened_at": "2027-04-12T09:30:00Z",
+          "body": [
+            {
+              "_type": "block",
+              "_key": "library-p1",
+              "style": "normal",
+              "markDefs": [],
+              "children": [
+                {
+                  "_type": "span",
+                  "_key": "library-p1-s1",
+                  "text": "Sample: the invented town library has reopened after three months of roof repairs.",
+                  "marks": []
+                }
+              ]
+            },
+            {
+              "_type": "block",
+              "_key": "library-p2",
+              "style": "normal",
+              "markDefs": [],
+              "children": [
+                {
+                  "_type": "span",
+                  "_key": "library-p2-s1",
+                  "text": "Opening hours now run until eight in the evening on weekdays, and entry to the new reading room is free.",
+                  "marks": []
+                }
+              ]
+            }
+          ],
           "sources": [
             {
               "url": "https://example.org/sample/library",
@@ -261,6 +321,17 @@
           ]
         },
         "taxonomies": { "category": ["community"], "tag": ["free"] }
+      },
+      {
+        "id": "sample-news-draft",
+        "slug": "sample-unpublished-article",
+        "status": "draft",
+        "data": {
+          "title": "Sample: unpublished article (must not appear)",
+          "summary": "This invented draft proves unpublished articles stay off the news pages.",
+          "happened_at": "2027-06-01T10:00:00Z"
+        },
+        "taxonomies": { "category": ["community"] }
       }
     ]
   }

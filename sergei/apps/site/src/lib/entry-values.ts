@@ -1,6 +1,7 @@
 /** An entry as EmDash returns it from a collection or entry query. */
 export interface CmsEntry {
   id: string;
+  slug?: string;
   status?: string;
   data: Record<string, unknown>;
 }

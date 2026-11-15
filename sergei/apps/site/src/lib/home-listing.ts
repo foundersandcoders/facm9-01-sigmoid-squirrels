@@ -1,5 +1,4 @@
-import { type CmsEntry, instant, isPublished, text } from "./entry-values";
-import type { Region } from "./region";
+import { dateTimeFormat, instant, isPublished, text, type CmsEntry, type RegionFormat } from "./cms-entry";
 
 export type { CmsEntry } from "./entry-values";
 
@@ -28,18 +27,12 @@ export interface HomeListing {
   news: NewsItem[];
 }
 
-type RegionFormat = Pick<Region, "timeZone" | "locale">;
-
 /** Turns the published events and news EmDash returns into what the home page shows. */
 export function buildHomeListing(
   entries: { events: readonly CmsEntry[]; news: readonly CmsEntry[] },
   region: RegionFormat,
 ): HomeListing {
-  const dateTime = new Intl.DateTimeFormat(region.locale, {
-    timeZone: region.timeZone,
-    dateStyle: "full",
-    timeStyle: "short",
-  });
+  const dateTime = dateTimeFormat(region);
   const dateOnly = new Intl.DateTimeFormat(region.locale, { timeZone: region.timeZone, dateStyle: "full" });
 
   const events: { item: EventItem; time: number }[] = [];

@@ -7,7 +7,7 @@
   },
   "rules": {
     "react/react-in-jsx-scope": "off",
-    "no-underscore-dangle": ["warn", { "allow": ["__verify"] }],
+    "no-underscore-dangle": ["warn", { "allow": ["__verify", "_type"] }],
     "import/no-unassigned-import": ["warn", { "allow": ["**/*.css", "**/verifiers", "**/specs"] }]
   },
   "overrides": [
