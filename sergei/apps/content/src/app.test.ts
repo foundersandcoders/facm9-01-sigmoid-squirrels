@@ -281,12 +281,16 @@ describe("history and actor (C15, C16)", () => {
 describe("the store's interface (C17)", () => {
   it("has no method that writes or deletes audit entries or runs SQL", () => {
     expect(Object.getOwnPropertyNames(ContentStore.prototype).sort()).toEqual([
+      "checkWork",
       "close",
       "constructor",
       "countByStage",
       "getItem",
       "ingest",
+      "latestRejections",
       "listItems",
+      "moveItem",
+      "saveBrief",
     ]);
   });
 });
@@ -382,6 +386,7 @@ describe("GET /api/status (C22)", () => {
     expect(await getStatus(app)).toEqual({
       stages: Object.fromEntries(SEVEN_STAGES.map((stage) => [stage, 0])),
       total: 0,
+      rejections: [],
     });
   });
 
@@ -391,6 +396,7 @@ describe("GET /api/status (C22)", () => {
     expect(await getStatus(app)).toEqual({
       stages: { received: 2, checked: 0, staged: 0, scheduled: 0, published: 0, rejected: 0, withdrawn: 0 },
       total: 2,
+      rejections: [],
     });
   });
 });

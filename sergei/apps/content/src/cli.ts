@@ -10,8 +10,9 @@
  */
 import { parseArgs } from "node:util";
 import type { IngestResponse, IngestResult, Issue } from "../../../packages/research-contract/src/index";
-import { ACTOR_HEADER, type ErrorDoc, type StatusDoc } from "./api";
-import { STAGES } from "./stages";
+import { ACTOR_HEADER, type BriefDoc, type CheckRunDoc, type ErrorDoc, type StatusDoc } from "./api";
+import type { CheckFailure } from "./checks";
+import { STAGES } from "./lifecycle";
 
 export interface ContentIo {
   fetch: (url: string, init?: RequestInit) => Promise<Response>;
@@ -71,39 +72,79 @@ function ingestText(response: IngestResponse): string {
   return [...results.map(resultLine), total].join("\n");
 }
 
+/** Reads a file and parses it as JSON; a read error or text that is not JSON is invalid input. */
+async function readJsonFile(io: ContentIo, path: string): Promise<unknown> {
+  let text: string;
+  try {
+    text = await io.readFile(path);
+  } catch (error) {
+    throw usageError(`Cannot read ${path}: ${(error as Error).message}`);
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw usageError(`${path} is not JSON`);
+  }
+}
+
+/** One failure, indented under its item: `  check: message (path)`. */
+const failureLine = (f: CheckFailure) => `  ${f.check}: ${f.message}${f.path ? ` (${f.path})` : ""}`;
+
+function checkText(doc: CheckRunDoc): string {
+  const lines = doc.results.flatMap((r) => [`${r.externalId}  ${r.stage}`, ...r.failures.map(failureLine)]);
+  const total = `${doc.results.length} items: ${doc.checked} checked, ${doc.rejected} rejected`;
+  return [...lines, total].join("\n");
+}
+
+function statusText(status: StatusDoc): string {
+  const width = Math.max(...[...STAGES, "total"].map((s) => s.length)) + 3;
+  const rows = [...STAGES.map((s) => `${s.padEnd(width)}${status.stages[s]}`), `${"total".padEnd(width)}${status.total}`];
+  if (status.rejections.length === 0) return rows.join("\n");
+  const rejections = status.rejections.flatMap((r) => [
+    `${r.id}  ${r.externalId}  ${r.title}  ${r.rejectedAt}`,
+    ...r.failures.map(failureLine),
+  ]);
+  return [...rows, "", "Latest rejections", ...rejections].join("\n");
+}
+
 const COMMANDS: Record<string, Command> = {
   ingest: {
     usage: "ingest <file>",
     summary: "Send a research batch file to the content server",
     args: 1,
     run: async ({ api, args, io }) => {
-      const path = args[0] as string;
-      let text: string;
-      try {
-        text = await io.readFile(path);
-      } catch (error) {
-        throw usageError(`Cannot read ${path}: ${(error as Error).message}`);
-      }
-      let batch: unknown;
-      try {
-        batch = JSON.parse(text);
-      } catch {
-        throw usageError(`${path} is not JSON`);
-      }
+      const batch = await readJsonFile(io, args[0] as string);
       const response = await api<IngestResponse>("POST", "/api/batches", batch);
       const invalid = response.results.some((r) => r.status === "invalid");
       return { data: response, text: ingestText(response), code: invalid ? EXIT.invalid : EXIT.ok };
     },
   },
+  brief: {
+    usage: "brief <file>",
+    summary: "Register a research brief file, so events are checked against its window",
+    args: 1,
+    run: async ({ api, args, io }) => {
+      const brief = await readJsonFile(io, args[0] as string);
+      const doc = await api<BriefDoc>("POST", "/api/briefs", brief);
+      return { data: doc, text: `Registered brief ${doc.briefId}`, code: EXIT.ok };
+    },
+  },
+  check: {
+    usage: "check",
+    summary: "Run the editorial checks on every received item",
+    args: 0,
+    run: async ({ api }) => {
+      const doc = await api<CheckRunDoc>("POST", "/api/checks");
+      return { data: doc, text: checkText(doc), code: EXIT.ok };
+    },
+  },
   status: {
     usage: "status",
-    summary: "Count the stored items in each stage",
+    summary: "Count the stored items in each stage and list the latest rejections",
     args: 0,
     run: async ({ api }) => {
       const status = await api<StatusDoc>("GET", "/api/status");
-      const width = Math.max(...[...STAGES, "total"].map((s) => s.length)) + 3;
-      const rows = [...STAGES.map((s) => `${s.padEnd(width)}${status.stages[s]}`), `${"total".padEnd(width)}${status.total}`];
-      return { data: status, text: rows.join("\n"), code: EXIT.ok };
+      return { data: status, text: statusText(status), code: EXIT.ok };
     },
   },
 };

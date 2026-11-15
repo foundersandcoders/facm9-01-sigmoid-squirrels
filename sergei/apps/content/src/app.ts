@@ -6,19 +6,35 @@ import { randomUUID } from "node:crypto";
 import { Hono } from "hono";
 import {
   parseBatchEnvelope,
+  parseResearchBrief,
   parseResearchItem,
   SCHEMA_VERSION,
   type IngestResponse,
   type IngestResult,
 } from "../../../packages/research-contract/src/index";
-import { ACTOR_HEADER, FALLBACK_ACTOR, type ErrorDoc, type ItemList, type StatusDoc } from "./api";
-import { isStage } from "./stages";
+import {
+  ACTOR_HEADER,
+  FALLBACK_ACTOR,
+  type BriefDoc,
+  type CheckRunDoc,
+  type ErrorDoc,
+  type ItemList,
+  type StatusDoc,
+} from "./api";
+import { runChecks } from "./check-run";
+import { isStage } from "./lifecycle";
 import type { ContentStore, IngestEntry } from "./store";
+import type { UrlChecker } from "./url-checker";
 
 export interface AppDeps {
   now?: () => Date;
   newId?: () => string;
+  /** How source URLs are asked. Without one, every URL answers an error, so the app never calls the network. */
+  checkUrl?: UrlChecker;
 }
+
+const NO_URL_CHECKER: UrlChecker = async () => ({ error: "No URL checker configured" });
+const MAX_REJECTIONS = 10;
 
 const MAX_ACTOR = 64;
 const DEFAULT_LIMIT = 100;
@@ -61,7 +77,27 @@ function rawExternalId(raw: unknown): string | undefined {
 export function createApp(store: ContentStore, deps: AppDeps = {}): Hono {
   const now = deps.now ?? (() => new Date());
   const newId = deps.newId ?? randomUUID;
+  const checkUrl = deps.checkUrl ?? NO_URL_CHECKER;
   const app = new Hono();
+
+  app.post("/api/checks", async (c) => {
+    const actor = actorOf(c.req.header(ACTOR_HEADER));
+    return c.json<CheckRunDoc>(await runChecks(store, { now, checkUrl, actor }));
+  });
+
+  app.post("/api/briefs", async (c) => {
+    actorOf(c.req.header(ACTOR_HEADER));
+    let input: unknown;
+    try {
+      input = JSON.parse(await c.req.text());
+    } catch {
+      return c.json<ErrorDoc>({ error: "Body is not JSON" }, 400);
+    }
+    const parsed = parseResearchBrief(input);
+    if (!parsed.ok) return c.json<ErrorDoc>({ error: "Invalid brief", issues: parsed.issues }, 400);
+    await store.saveBrief(parsed.value, now().toISOString());
+    return c.json<BriefDoc>({ briefId: parsed.value.briefId });
+  });
 
   app.post("/api/batches", async (c) => {
     const actor = actorOf(c.req.header(ACTOR_HEADER));
@@ -112,7 +148,8 @@ export function createApp(store: ContentStore, deps: AppDeps = {}): Hono {
     actorOf(c.req.header(ACTOR_HEADER));
     const stages = await store.countByStage();
     const total = Object.values(stages).reduce((sum, n) => sum + n, 0);
-    return c.json<StatusDoc>({ stages, total });
+    const rejections = await store.latestRejections(MAX_REJECTIONS);
+    return c.json<StatusDoc>({ stages, total, rejections });
   });
 
   app.notFound((c) => c.json<ErrorDoc>({ error: "Not found" }, 404));
