@@ -17,6 +17,8 @@
     "factory:seed": "tsx server/seed.ts",
     "factory": "tsx cli/bin.ts",
     "site:dev": "pnpm --filter site run dev",
+    "content:server": "tsx apps/content/src/main.ts",
+    "content": "tsx apps/content/src/bin.ts",
     "contract:schema": "tsx packages/research-contract/scripts/generate-json-schema.ts"
   },
   "dependencies": {
