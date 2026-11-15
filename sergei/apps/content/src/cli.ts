@@ -13,10 +13,16 @@ import type { IngestResponse, IngestResult, Issue } from "../../../packages/rese
 import {
   ACTOR_HEADER,
   type BriefDoc,
+  type CalendarDoc,
+  type CalendarItem,
   type CheckRunDoc,
+  type CycleResult,
+  type CycleRunDoc,
   type DraftResult,
   type DraftRunDoc,
   type ErrorDoc,
+  type MoveSlotDoc,
+  type PublishNowDoc,
   type StatusDoc,
 } from "./api";
 import type { CheckFailure } from "./checks";
@@ -53,14 +59,24 @@ function exitFor(status: number): number {
   return EXIT.failed;
 }
 
-type Flags = { json: boolean; help: boolean; url?: string; actor?: string };
+type Flags = { json: boolean; help: boolean; url?: string; actor?: string; from?: string; to?: string };
 type Api = <T>(method: string, path: string, body?: unknown) => Promise<T>;
+
+/** Per-command string flags; a command refuses one it does not list. */
+const COMMAND_OPTIONS = ["from", "to"] as const;
+type CommandOption = (typeof COMMAND_OPTIONS)[number];
 
 interface Command {
   usage: string;
   summary: string;
   args: number;
-  run: (ctx: { api: Api; args: string[]; io: ContentIo }) => Promise<{ data: unknown; text: string; code: number }>;
+  options?: CommandOption[];
+  run: (ctx: {
+    api: Api;
+    args: string[];
+    io: ContentIo;
+    options: Partial<Record<CommandOption, string>>;
+  }) => Promise<{ data: unknown; text: string; code: number }>;
 }
 
 const issuesText = (issues: Issue[]) => issues.map((i) => `${i.path || "(item)"}: ${i.message}`).join("; ");
@@ -111,8 +127,40 @@ function draftLine(r: DraftResult): string {
 }
 
 function draftText(doc: DraftRunDoc): string {
-  const total = `${doc.results.length} items: ${doc.created} created, ${doc.updated} updated, ${doc.conflicts} conflict, ${doc.failed} failed`;
+  const total = `${doc.results.length} items: ${doc.created} created, ${doc.updated} updated, ${doc.conflicts} conflict, ${doc.failed} failed, ${doc.skipped} skipped`;
   return [...doc.results.map(draftLine), total].join("\n");
+}
+
+function cycleLine(r: CycleResult): string {
+  const action = r.action.padEnd(9);
+  const late = r.late ? "  late" : "";
+  const mirror = r.mirror ? `  mirror failed: ${r.error ?? ""}` : "";
+  if (r.action === "failed") return `${r.externalId}  ${action}  ${r.error ?? ""}`;
+  if (r.action === "assigned" || r.action === "published") return `${r.externalId}  ${action}  ${r.slot ?? ""}${late}${mirror}`;
+  return `${r.externalId}  ${action}  ${r.reason ?? ""}`;
+}
+
+function cycleText(doc: CycleRunDoc): string {
+  const total = `${doc.results.length} actions: ${doc.assigned} assigned, ${doc.published} published, ${doc.archived} archived, ${doc.withdrawn} withdrawn, ${doc.failed} failed`;
+  return [...doc.results.map(cycleLine), total].join("\n");
+}
+
+const calendarItemLine = (i: CalendarItem) => `    ${i.externalId}  ${i.stage}  ${i.title}${i.late ? "  late" : ""}`;
+
+function calendarText(doc: CalendarDoc): string {
+  const lines = [`Calendar ${doc.from} to ${doc.to} (${doc.timeZone})`];
+  let day = "";
+  for (const slot of doc.slots) {
+    const date = slot.local.slice(0, 10);
+    if (date !== day) {
+      day = date;
+      lines.push("", date);
+    }
+    const capacity = slot.capacity === null ? `${slot.items.length}` : `${slot.items.length}/${slot.capacity}`;
+    lines.push(`  ${slot.local.slice(11, 16)}  ${slot.kind.padEnd(5)}  ${capacity}`, ...slot.items.map(calendarItemLine));
+  }
+  lines.push("", "Unscheduled", ...doc.unscheduled.map(calendarItemLine));
+  return lines.join("\n");
 }
 
 function statusText(status: StatusDoc): string {
@@ -166,6 +214,49 @@ const COMMANDS: Record<string, Command> = {
       return { data: doc, text: draftText(doc), code: doc.failed > 0 ? EXIT.failed : EXIT.ok };
     },
   },
+  cycle: {
+    usage: "cycle",
+    summary: "Run the publication cycle: archive, assign slots, publish due items (exit 1 when any failed)",
+    args: 0,
+    run: async ({ api }) => {
+      const doc = await api<CycleRunDoc>("POST", "/api/cycle");
+      return { data: doc, text: cycleText(doc), code: doc.failed > 0 ? EXIT.failed : EXIT.ok };
+    },
+  },
+  calendar: {
+    usage: "calendar [--from <t>] [--to <t>]",
+    summary: "Show the slots and their items (default: the next seven days), then the unscheduled items",
+    args: 0,
+    options: ["from", "to"],
+    run: async ({ api, options }) => {
+      const query = new URLSearchParams();
+      if (options.from !== undefined) query.set("from", options.from);
+      if (options.to !== undefined) query.set("to", options.to);
+      const search = query.toString();
+      const doc = await api<CalendarDoc>("GET", `/api/calendar${search ? `?${search}` : ""}`);
+      return { data: doc, text: calendarText(doc), code: EXIT.ok };
+    },
+  },
+  publish: {
+    usage: "publish <id>",
+    summary: "Publish a staged or scheduled item now",
+    args: 1,
+    run: async ({ api, args }) => {
+      const doc = await api<PublishNowDoc>("POST", `/api/items/${encodeURIComponent(args[0] as string)}/publish`);
+      return { data: doc, text: `${doc.externalId}  published  ${doc.collection}  ${doc.entryId}`, code: EXIT.ok };
+    },
+  },
+  move: {
+    usage: "move <id> <at>",
+    summary: "Move a staged or scheduled item to a slot (ISO 8601 with seconds and Z or an offset)",
+    args: 2,
+    run: async ({ api, args }) => {
+      const doc = await api<MoveSlotDoc>("POST", `/api/items/${encodeURIComponent(args[0] as string)}/slot`, {
+        at: args[1],
+      });
+      return { data: doc, text: `${doc.externalId}  scheduled  ${doc.local}`, code: EXIT.ok };
+    },
+  },
   status: {
     usage: "status",
     summary: "Count the stored items in each stage and list the latest rejections",
@@ -178,10 +269,11 @@ const COMMANDS: Record<string, Command> = {
 };
 
 export function helpText(): string {
+  const width = Math.max(...Object.values(COMMANDS).map((c) => c.usage.length)) + 2;
   return [
     "Usage: content <command> [options]",
     "",
-    ...Object.values(COMMANDS).map((c) => `  content ${c.usage.padEnd(16)}${c.summary}`),
+    ...Object.values(COMMANDS).map((c) => `  content ${c.usage.padEnd(width)}${c.summary}`),
     "",
     "Options for every command:",
     "  --json            print one JSON document (also for errors)",
@@ -203,6 +295,8 @@ function parse(argv: string[]): { positionals: string[]; flags: Flags } {
         help: { type: "boolean", short: "h", default: false },
         url: { type: "string" },
         actor: { type: "string" },
+        from: { type: "string" },
+        to: { type: "string" },
       },
     });
     return { positionals, flags: values as Flags };
@@ -229,6 +323,13 @@ export async function runCli(argv: string[], io: ContentIo): Promise<number> {
     const command = COMMANDS[name];
     if (!command) throw usageError(`Unknown command "${name}". Run "content --help".`);
     if (args.length !== command.args) throw usageError(`Usage: content ${command.usage}`);
+    const options: Partial<Record<CommandOption, string>> = {};
+    for (const option of COMMAND_OPTIONS) {
+      const value = flags[option];
+      if (value === undefined) continue;
+      if (!command.options?.includes(option)) throw usageError(`content ${name} does not take --${option}`);
+      options[option] = value;
+    }
 
     const actor = flags.actor ?? io.env.CONTENT_ACTOR ?? "human";
     const base = (flags.url ?? io.env.CONTENT_URL ?? DEFAULT_URL).replace(/\/+$/, "");
@@ -253,7 +354,7 @@ export async function runCli(argv: string[], io: ContentIo): Promise<number> {
       return payload as T;
     };
 
-    const result = await command.run({ api, args, io });
+    const result = await command.run({ api, args, io, options });
     io.out(json ? JSON.stringify(result.data) : result.text);
     return result.code;
   } catch (error) {

@@ -1,0 +1,4 @@
+{
+  "news": { "times": ["08:00", "12:00", "17:00"], "capacity": 1 },
+  "events": { "latestDaysBeforeStart": 0 }
+}

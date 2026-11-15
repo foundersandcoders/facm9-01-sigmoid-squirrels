@@ -2,16 +2,17 @@
  * A draft run: one pass that sends every item at checked to EmDash as a draft, a new entry or an
  * update of the item's entry, and moves it to staged. Publisher calls happen outside any
  * transaction; each link and move is written in one store call, and the move only if the item has
- * not changed meanwhile. An entry in conflict is never written again.
+ * not changed meanwhile. An entry in conflict is never written again, nor is an entry the content
+ * server published (a draft write would unpublish it).
  */
 import type { DraftResult, DraftRunDoc } from "./api";
 import { mapItem } from "./entry-mapping";
-import type { Publisher } from "./publisher";
+import type { DraftPublisher } from "./publisher";
 import type { ContentStore, DraftCandidate, MoveRequest } from "./store";
 
 export interface DraftRunDeps {
   now: () => Date;
-  publisher: Publisher;
+  publisher: DraftPublisher;
   actor: string;
 }
 
@@ -19,7 +20,7 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 
 async function draftOne(
   store: ContentStore,
-  publisher: Publisher,
+  publisher: DraftPublisher,
   item: DraftCandidate,
   guard: Omit<MoveRequest, "reason">,
 ): Promise<DraftResult> {
@@ -45,6 +46,15 @@ async function draftOne(
 
   const { collection, entryId } = link;
   const linked = { ...base, collection, entryId };
+
+  if (link.publishedAt !== null) {
+    // A draft write would take a live entry back to draft; the publication cycle decides instead.
+    await store.moveItem(item.id, {
+      ...guard,
+      reason: `Not sent: entry ${entryId} in ${collection} is published; the published entry was not updated`,
+    });
+    return { ...linked, outcome: "skipped" };
+  }
 
   if (link.state === "conflict") {
     await store.moveItem(item.id, {
@@ -80,7 +90,7 @@ async function draftOne(
 
 export async function runDrafts(store: ContentStore, deps: DraftRunDeps): Promise<DraftRunDoc> {
   const items = await store.draftWork();
-  if (items.length === 0) return { results: [], created: 0, updated: 0, conflicts: 0, failed: 0 };
+  if (items.length === 0) return { results: [], created: 0, updated: 0, conflicts: 0, skipped: 0, failed: 0 };
 
   const at = deps.now().toISOString();
   const results: DraftResult[] = [];
@@ -96,6 +106,7 @@ export async function runDrafts(store: ContentStore, deps: DraftRunDeps): Promis
     created: count("created"),
     updated: count("updated"),
     conflicts: count("conflict"),
+    skipped: count("skipped"),
     failed: count("failed"),
   };
 }

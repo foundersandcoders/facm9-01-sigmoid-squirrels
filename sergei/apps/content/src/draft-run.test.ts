@@ -262,7 +262,7 @@ describe("drafts only (C11)", () => {
     await checkedMixed(t);
     await stageAll(t.app);
     expect(t.publisher.calls.length).toBeGreaterThan(0);
-    for (const call of t.publisher.calls) expect(call.status).toBe("draft");
+    for (const call of t.publisher.calls) expect("status" in call ? call.status : call.op).toBe("draft");
     for (const entry of t.publisher.entries()) expect(entry.status).toBe("draft");
   });
 });
@@ -302,6 +302,9 @@ describe("the move to staged (C12, C13)", () => {
       collection: "events",
       entryId: resultFor(run, EVENT_ID).entryId,
       state: "draft",
+      slot: null,
+      publishedAt: null,
+      late: false,
     });
     expect(detail.publication).not.toHaveProperty("rev");
   });
@@ -353,13 +356,13 @@ describe("nothing to send (C14, C15)", () => {
 
     const calls = t.publisher.calls.length;
     const run = await stageAll(t.app);
-    expect(run).toEqual({ results: [], created: 0, updated: 0, conflicts: 0, failed: 0 });
+    expect(run).toEqual({ results: [], created: 0, updated: 0, conflicts: 0, skipped: 0, failed: 0 });
     expect(t.publisher.calls).toHaveLength(calls);
   });
 
   it("answers no results on an empty store", async () => {
     const t = await openTestApp();
-    expect(await stageAll(t.app)).toEqual({ results: [], created: 0, updated: 0, conflicts: 0, failed: 0 });
+    expect(await stageAll(t.app)).toEqual({ results: [], created: 0, updated: 0, conflicts: 0, skipped: 0, failed: 0 });
     expect(t.publisher.calls).toEqual([]);
   });
 
@@ -431,7 +434,7 @@ describe("an updated item (C16 to C18)", () => {
       "staged",
     ]);
     expect(newest(detail).reason).toContain(entryId);
-    expect(detail.publication).toEqual({ collection: "events", entryId, state: "draft" });
+    expect(detail.publication).toEqual({ collection: "events", entryId, state: "draft", slot: null, publishedAt: null, late: false });
 
     await resend(t.app, fixtureItem("event"), { summary: "Third version." });
     const third = await stageAll(t.app);
@@ -503,7 +506,7 @@ describe("an entry an editor changed (C19 to C22)", () => {
     const detail = await getDetail(t.app, "item-1");
     expect(detail.item.stage).toBe("staged");
     expect(newest(detail).stage).toBe("staged");
-    expect(detail.publication).toEqual({ collection: "events", entryId, state: "conflict" });
+    expect(detail.publication).toEqual({ collection: "events", entryId, state: "conflict", slot: null, publishedAt: null, late: false });
   });
 
   it("sends no write for the entry on later runs (C22)", async () => {
@@ -546,7 +549,7 @@ describe("an entry an editor deleted (C23)", () => {
     expect(reason.startsWith("Conflict")).toBe(true);
     expect(reason).toContain("not found");
     expect(detail.item.stage).toBe("staged");
-    expect(detail.publication).toEqual({ collection: "events", entryId, state: "conflict" });
+    expect(detail.publication).toEqual({ collection: "events", entryId, state: "conflict", slot: null, publishedAt: null, late: false });
   });
 });
 
@@ -608,7 +611,7 @@ describe("a resend during a run (C25)", () => {
     const detail = await getDetail(t.app, "item-1");
     expect(detail.item.stage).toBe("received");
     expect(detail.item.research.summary).toBe("Changed while drafting.");
-    expect(detail.publication).toEqual({ collection: "events", entryId, state: "draft" });
+    expect(detail.publication).toEqual({ collection: "events", entryId, state: "draft", slot: null, publishedAt: null, late: false });
     expect(detail.history.map((h) => h.stage)).not.toContain("staged");
 
     t.publisher.beforeCall = undefined;

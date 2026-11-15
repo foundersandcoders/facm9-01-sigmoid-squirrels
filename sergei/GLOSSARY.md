@@ -80,14 +80,36 @@ _Avoid_: issue (a fault found when parsing), error
 A research brief the content server has stored, so that events sent for it can be checked against its window. An event whose brief is not registered is rejected.
 
 **Publisher**:
-The part of the content server that writes entries to EmDash. In this ticket it writes drafts only.
+The part of the content server that writes entries to EmDash: drafts, and for the publication cycle the mirror, publishing and unpublishing.
 
 **Draft run**:
 One pass that sends every item at checked to EmDash as a draft: a new entry, or an update of the item's entry. Each item moves to staged. An operator starts it.
 
 **Link**:
-What the content server keeps about an item's entry: the collection, the entry id, the `_rev` of the publisher's last write and a state (draft or conflict).
+What the content server keeps about an item's entry: the collection, the entry id, the `_rev` of the publisher's last write, a state (draft or conflict), the item's slot and the time the content server published the entry.
 _Avoid_: mapping, reference
+
+**Slot**:
+A time at which items of one kind are published, set in configuration as a local time in the region's time zone. An item holds one slot, kept as an instant.
+_Avoid_: window, schedule time
+
+**Publication cycle**:
+The rule that assigns staged items to slots and publishes each at its slot time. Staged news takes the next free slot; a staged event is due at once.
+
+**Cycle run**:
+One pass of the publication cycle: it archives ended events, assigns every staged item a slot and publishes every scheduled item whose slot time has come. The content server starts one on a timer; an operator can start one.
+
+**Calendar**:
+The slots in a range of time with the items in each, and the staged items not yet assigned.
+
+**Mirror**:
+An item's slot time set as the schedule of its EmDash entry, so the admin shows it. It is removed when the item leaves scheduled without being published.
+
+**Archive**:
+To unpublish an ended event's entry and move its item to withdrawn.
+
+**Late**:
+Said of an event staged after its deadline, the configured number of days before its start. It is still published.
 
 **Conflict**:
 An entry a person changed or deleted since the publisher last wrote it. The publisher leaves it as it is, records the conflict in the audit log and does not write that entry again.
