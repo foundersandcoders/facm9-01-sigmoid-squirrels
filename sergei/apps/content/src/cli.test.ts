@@ -2,10 +2,12 @@
 // The content CLI, driven through runCli with its network routed to the in-process app.
 import { afterEach, describe, expect, it } from "vitest";
 import { parseIngestResponse, parseResearchItem } from "../../../packages/research-contract/src/index";
-import { validBatches } from "../../../packages/research-contract/fixtures/index";
+import { demoBrief, validBatches } from "../../../packages/research-contract/fixtures/index";
 import { createApp } from "./app";
+import type { UrlAnswer } from "./checks";
 import { runCli, type ContentIo } from "./cli";
 import { ContentStore } from "./store";
+import type { UrlChecker } from "./url-checker";
 
 type Obj = Record<string, unknown>;
 type App = ReturnType<typeof createApp>;
@@ -32,7 +34,7 @@ function batchOf(...items: unknown[]) {
 
 const stores: ContentStore[] = [];
 
-async function openTestApp(): Promise<App> {
+async function openTestApp(deps: { now?: () => Date; checkUrl?: UrlChecker } = {}): Promise<App> {
   const store = await ContentStore.open(":memory:");
   stores.push(store);
   let ticks = 0;
@@ -40,6 +42,7 @@ async function openTestApp(): Promise<App> {
   return createApp(store, {
     now: () => new Date(Date.parse("2030-06-01T00:00:00.000Z") + 1000 * ticks++),
     newId: () => `item-${++ids}`,
+    ...deps,
   });
 }
 
@@ -62,9 +65,14 @@ async function harness(
     files?: Record<string, string>;
     env?: Record<string, string | undefined>;
     fetch?: ContentIo["fetch"];
+    now?: () => Date;
+    checkUrl?: UrlChecker;
   } = {},
 ): Promise<Harness> {
-  const app = await openTestApp();
+  const app = await openTestApp({
+    ...(options.now ? { now: options.now } : {}),
+    ...(options.checkUrl ? { checkUrl: options.checkUrl } : {}),
+  });
   const calls: Harness["calls"] = [];
   const out: string[] = [];
   const err: string[] = [];
@@ -316,5 +324,172 @@ describe("address and actor (C27)", () => {
     expect(h.calls[0]?.headers.get("x-content-actor")).toBe("human");
     const detail = await (await h.app.request("/api/items/item-1")).json();
     expect(detail.history[0].actor).toBe("human");
+  });
+});
+
+// ---- CP-04: check, brief and rejections in status ---------------------------------------------
+
+const DEAD_URL = "https://dead.example/ferry";
+const LIVE_NEWS_ID = "news-example-ferry-timetable-2030";
+const DEAD_NEWS_ID = "news-dead-source";
+
+function deadNews(): Obj {
+  const live = mixedItem("news");
+  const sources = structuredClone(live.sources) as Obj[];
+  sources[0] = { ...sources[0], url: DEAD_URL };
+  return mixedItem("news", { externalId: DEAD_NEWS_ID, title: "Ferry story with a dead link", sources });
+}
+
+function deadChecker(): UrlChecker {
+  const answers: Record<string, UrlAnswer> = { [DEAD_URL]: { status: 404 } };
+  return async (url: string) => answers[url] ?? { status: 200 };
+}
+
+async function checkHarness(): Promise<Harness> {
+  return harness({
+    files: { "batch.json": JSON.stringify(batchOf(mixedItem("news"), deadNews())) },
+    checkUrl: deadChecker(),
+  });
+}
+
+describe("content check (C26)", () => {
+  it("prints one line per item, its failures and a count line, and exits 0", async () => {
+    const h = await checkHarness();
+    expect(await h.run("ingest", "batch.json")).toBe(0);
+    h.out.length = 0;
+    h.calls.length = 0;
+    expect(await h.run("check", "--actor", "editor-1")).toBe(0);
+
+    expect(h.calls).toHaveLength(1);
+    expect(h.calls[0]?.method).toBe("POST");
+    expect(new URL(h.calls[0]?.url as string).pathname).toBe("/api/checks");
+    expect(h.calls[0]?.headers.get("x-content-actor")).toBe("editor-1");
+
+    const printed = lines(h.text());
+    const live = printed.findIndex((line) => line.includes(LIVE_NEWS_ID));
+    expect(live).toBeGreaterThanOrEqual(0);
+    expect(printed[live]).toContain("checked");
+    const dead = printed.findIndex((line) => line.includes(DEAD_NEWS_ID));
+    expect(dead).toBeGreaterThanOrEqual(0);
+    expect(printed[dead]).toContain("rejected");
+    expect(printed[dead + 1]).toContain("sources_reachable");
+    expect(printed[dead + 1]).toContain(DEAD_URL);
+    expect(printed.some((line) => /2 items: 1 checked, 1 rejected/.test(line))).toBe(true);
+  });
+
+  it("prints the run's document with --json", async () => {
+    const h = await checkHarness();
+    await h.run("ingest", "batch.json");
+    h.out.length = 0;
+    expect(await h.run("check", "--json")).toBe(0);
+    expect(h.out).toHaveLength(1);
+    const doc = JSON.parse(h.out[0] as string);
+    expect(Object.keys(doc).sort()).toEqual(["checked", "rejected", "results"]);
+    expect(doc).toMatchObject({ checked: 1, rejected: 1 });
+    expect(doc.results).toHaveLength(2);
+  });
+
+  it("prints 0 items on an empty store", async () => {
+    const h = await harness();
+    expect(await h.run("check")).toBe(0);
+    expect(h.text()).toMatch(/0 items/);
+  });
+});
+
+describe("content status with rejections (C25)", () => {
+  it("prints only the stage lines and the total when nothing is rejected", async () => {
+    const h = await harness({ files: { "batch.json": JSON.stringify(fixture("mixed")) } });
+    await h.run("ingest", "batch.json");
+    h.out.length = 0;
+    expect(await h.run("status")).toBe(0);
+    const printed = lines(h.text());
+    expect(printed).toHaveLength(8);
+    SEVEN_STAGES.forEach((stage, i) => expect(printed[i]).toMatch(new RegExp(`^${stage}\\s+\\d+\\s*$`)));
+    expect(printed[7]).toMatch(/^total\s+2\s*$/);
+    expect(h.text()).not.toContain("Latest rejections");
+  });
+
+  it("lists the latest rejections with their failures under the counts", async () => {
+    const h = await checkHarness();
+    await h.run("ingest", "batch.json");
+    await h.run("check");
+    h.out.length = 0;
+    expect(await h.run("status")).toBe(0);
+    const printed = lines(h.text());
+    expect(printed.slice(0, 8).every((line) => /^\w+\s+\d+\s*$/.test(line))).toBe(true);
+    expect(h.text()).toMatch(/^rejected\s+1\s*$/m);
+    const heading = printed.indexOf("Latest rejections");
+    expect(heading).toBe(8);
+    const itemLine = printed.findIndex((line, i) => i > heading && line.includes(DEAD_NEWS_ID));
+    expect(itemLine).toBeGreaterThan(heading);
+    expect(printed[itemLine]).toContain("Ferry story with a dead link");
+    expect(printed[itemLine + 1]).toContain("sources_reachable");
+  });
+
+  it("prints the status document with rejections under --json", async () => {
+    const h = await checkHarness();
+    await h.run("ingest", "batch.json");
+    await h.run("check");
+    h.out.length = 0;
+    expect(await h.run("status", "--json")).toBe(0);
+    expect(h.out).toHaveLength(1);
+    const printed = JSON.parse(h.out[0] as string);
+    expect(printed).toEqual(await (await h.app.request("/api/status")).json());
+    expect(printed.rejections).toHaveLength(1);
+    expect(printed.rejections[0].externalId).toBe(DEAD_NEWS_ID);
+  });
+});
+
+describe("content brief (C32)", () => {
+  const briefId = demoBrief().briefId;
+
+  it("registers a brief file", async () => {
+    const h = await harness({ files: { "brief.json": JSON.stringify(demoBrief()) } });
+    expect(await h.run("brief", "brief.json")).toBe(0);
+    expect(h.text()).toContain(briefId);
+    expect(h.calls).toHaveLength(1);
+    expect(h.calls[0]?.method).toBe("POST");
+    expect(new URL(h.calls[0]?.url as string).pathname).toBe("/api/briefs");
+  });
+
+  it("prints the brief document with --json", async () => {
+    const h = await harness({ files: { "brief.json": JSON.stringify(demoBrief()) } });
+    expect(await h.run("brief", "brief.json", "--json")).toBe(0);
+    expect(h.out).toHaveLength(1);
+    expect(JSON.parse(h.out[0] as string)).toEqual({ briefId });
+  });
+
+  it("exits 2 without a request when no file is named", async () => {
+    const h = await harness();
+    expect(await h.run("brief")).toBe(2);
+    expect(h.calls).toEqual([]);
+  });
+
+  it("exits 2 without a request when the file cannot be read", async () => {
+    const h = await harness();
+    expect(await h.run("brief", "missing.json")).toBe(2);
+    expect(h.calls).toEqual([]);
+  });
+
+  it("exits 2 without a request when the file is not JSON", async () => {
+    const h = await harness({ files: { "brief.json": "not json" } });
+    expect(await h.run("brief", "brief.json")).toBe(2);
+    expect(h.calls).toEqual([]);
+  });
+
+  it("exits 2 and names the fault for a brief the server refuses", async () => {
+    const h = await harness({ files: { "brief.json": JSON.stringify({ ...demoBrief(), maxItems: 0 }) } });
+    expect(await h.run("brief", "brief.json")).toBe(2);
+    expect(h.err.join("\n")).toContain("maxItems");
+  });
+});
+
+describe("usage lists the new commands", () => {
+  it("names check and brief <file> in --help", async () => {
+    const h = await harness();
+    expect(await h.run("--help")).toBe(0);
+    const text = [...h.out, ...h.err].join("\n");
+    expect(text).toMatch(/\bcheck\b/);
+    expect(text).toContain("brief <file>");
   });
 });

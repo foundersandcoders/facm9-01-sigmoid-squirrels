@@ -4,13 +4,21 @@
  * The content server is the only writer. Every ingest rule that needs stored data (resend, duplicate,
  * changed kind, repeated externalId, unchanged resend, audit entries) lives in `ingest`, which runs
  * as one transaction. There is no way to write the audit log except as part of a change to an item.
+ * Every stage write (`moveItem`, the resend path in `ingest`) asks the lifecycle first.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { DuckDBInstance, type DuckDBConnection } from "@duckdb/node-api";
-import type { IngestResult, Issue, ResearchItem, Source } from "../../../packages/research-contract/src/index";
-import type { HistoryEntry, ItemDetail, ItemSummary } from "./api";
+import type {
+  IngestResult,
+  Issue,
+  ResearchBrief,
+  ResearchItem,
+  Source,
+} from "../../../packages/research-contract/src/index";
+import type { HistoryEntry, ItemDetail, ItemSummary, Rejection } from "./api";
+import type { CheckFailure } from "./checks";
 import { dedupeKey } from "./dedupe-key";
-import { STAGES, type Stage } from "./stages";
+import { decideMove, STAGES, type Stage } from "./lifecycle";
 
 // Later columns: append `ALTER TABLE ... ADD COLUMN IF NOT EXISTS ...;` lines (migrates in place).
 const SCHEMA = `
@@ -45,6 +53,12 @@ CREATE TABLE IF NOT EXISTS item_events (
   stage VARCHAR NOT NULL,
   reason VARCHAR NOT NULL
 );
+ALTER TABLE items ADD COLUMN IF NOT EXISTS failures JSON;
+CREATE TABLE IF NOT EXISTS briefs (
+  brief_id VARCHAR NOT NULL,
+  brief JSON NOT NULL,
+  stored_at VARCHAR NOT NULL
+);
 `;
 
 const REPEATED_IN_BATCH: Issue = { path: "externalId", message: "Repeated in this batch" };
@@ -60,6 +74,31 @@ export interface IngestContext {
   actor: string;
   at: string;
   newId: () => string;
+}
+
+/** A move of one item to another stage, recorded in the audit log. */
+export interface MoveRequest {
+  to: Stage;
+  actor: string;
+  at: string;
+  reason: string;
+  /** Stored only when `to` is "rejected"; any other move clears them. */
+  failures?: CheckFailure[];
+  /** Refuse unless the item's updatedAt still equals this. */
+  ifUnchangedSince?: string;
+}
+
+export type MoveResult = { ok: true } | { ok: false; message: string };
+
+/** An item at received with what a check run needs to judge it. */
+export interface CheckCandidate {
+  id: string;
+  externalId: string;
+  briefId: string;
+  updatedAt: string;
+  research: ResearchItem;
+  /** The registered brief, or none. */
+  brief: ResearchBrief | undefined;
 }
 
 type Row = Record<string, unknown>;
@@ -78,6 +117,11 @@ function sortKeys(value: unknown): unknown {
     return Object.fromEntries(entries.map(([k, v]) => [k, sortKeys(v)]));
   }
   return value;
+}
+
+function failuresOf(row: Row): CheckFailure[] {
+  if (row.stage !== "rejected" || row.failures === null || row.failures === undefined) return [];
+  return JSON.parse(String(row.failures)) as CheckFailure[];
 }
 
 function summaryOf(row: Row): ItemSummary {
@@ -165,7 +209,7 @@ export class ContentStore {
 
         const key = dedupeKey(item);
         const [existing] = await this.#all(
-          "SELECT id, kind, CAST(item AS VARCHAR) AS item FROM items WHERE external_id = ?",
+          "SELECT id, kind, stage, CAST(item AS VARCHAR) AS item FROM items WHERE external_id = ?",
           [externalId],
         );
         if (existing && existing.kind !== item.kind) {
@@ -186,14 +230,19 @@ export class ContentStore {
         const text = canonicalJson(item);
         if (existingId) {
           if (canonicalJson(JSON.parse(String(existing?.item))) !== text) {
+            // A changed resend goes back through the checks, unless the lifecycle refuses (withdrawn).
+            const current = existing?.stage as Stage;
+            const back = current === "received" || decideMove(current, "received").ok;
+            const stage: Stage = back ? "received" : current;
+            const reason = back ? `Resent in brief ${ctx.briefId}` : `Resent in brief ${ctx.briefId}; stays ${current}`;
             await this.#exec(
               `UPDATE items SET brief_id = ?, region_slug = ?, title = ?, dedupe_key = ?, item = ?::JSON,
-                 updated_at = ?, stage = 'received' WHERE id = ?`,
-              [ctx.briefId, item.regionSlug, item.title, key, text, ctx.at, existingId],
+                 updated_at = ?, stage = ?, failures = NULL WHERE id = ?`,
+              [ctx.briefId, item.regionSlug, item.title, key, text, ctx.at, stage, existingId],
             );
             await this.#exec("DELETE FROM sources WHERE item_id = ?", [existingId]);
             await this.#insertSources(existingId, item.sources);
-            await this.#audit(existingId, ctx, `Resent in brief ${ctx.briefId}`);
+            await this.#audit(existingId, ctx.at, ctx.actor, stage, reason);
           }
           results.push({ index, status: "accepted", outcome: "updated", externalId, itemId: existingId });
           continue;
@@ -206,7 +255,7 @@ export class ContentStore {
           [id, externalId, item.kind, ctx.briefId, item.regionSlug, item.title, key, text, ctx.at, ctx.at],
         );
         await this.#insertSources(id, item.sources);
-        await this.#audit(id, ctx, `Received in brief ${ctx.briefId}`);
+        await this.#audit(id, ctx.at, ctx.actor, "received", `Received in brief ${ctx.briefId}`);
         results.push({ index, status: "accepted", outcome: "created", externalId, itemId: id });
       }
       return results;
@@ -222,18 +271,99 @@ export class ContentStore {
     }
   }
 
-  async #audit(itemId: string, ctx: IngestContext, reason: string): Promise<void> {
-    await this.#exec(`INSERT INTO item_events (item_id, "at", actor, stage, reason) VALUES (?, ?, ?, 'received', ?)`, [
+  async #audit(itemId: string, at: string, actor: string, stage: Stage, reason: string): Promise<void> {
+    await this.#exec(`INSERT INTO item_events (item_id, "at", actor, stage, reason) VALUES (?, ?, ?, ?, ?)`, [
       itemId,
-      ctx.at,
-      ctx.actor,
+      at,
+      actor,
+      stage,
       reason,
     ]);
   }
 
+  /**
+   * Moves one item to another stage and records it, in one transaction. Refused, with nothing
+   * written, for an unknown id, an item changed since `ifUnchangedSince`, or a move the lifecycle
+   * does not allow.
+   */
+  moveItem(id: string, move: MoveRequest): Promise<MoveResult> {
+    return this.#tx(async (): Promise<MoveResult> => {
+      const [row] = await this.#all("SELECT stage, updated_at FROM items WHERE id = ?", [id]);
+      if (!row) return { ok: false, message: `Item "${id}" not found` };
+      if (move.ifUnchangedSince !== undefined && String(row.updated_at) !== move.ifUnchangedSince) {
+        return { ok: false, message: `Item "${id}" changed since it was read` };
+      }
+      const decision = decideMove(row.stage as Stage, move.to);
+      if (!decision.ok) return decision;
+      const failures = move.to === "rejected" ? JSON.stringify(move.failures ?? []) : null;
+      await this.#exec("UPDATE items SET stage = ?, failures = CAST(? AS JSON), updated_at = ? WHERE id = ?", [
+        move.to,
+        failures,
+        move.at,
+        id,
+      ]);
+      await this.#audit(id, move.at, move.actor, move.to, move.reason);
+      return { ok: true };
+    });
+  }
+
+  /** Items at received (oldest updatedAt first, then id), each with its registered brief, and the published dedupe keys. */
+  checkWork(): Promise<{ items: CheckCandidate[]; publishedKeys: string[] }> {
+    return this.#tx(async () => {
+      const rows = await this.#all(
+        `SELECT i.id, i.external_id, i.brief_id, i.updated_at, CAST(i.item AS VARCHAR) AS item, CAST(b.brief AS VARCHAR) AS brief
+         FROM items i LEFT JOIN briefs b ON b.brief_id = i.brief_id
+         WHERE i.stage = 'received' ORDER BY i.updated_at, i.id`,
+      );
+      const published = await this.#all("SELECT dedupe_key FROM items WHERE stage = 'published'");
+      return {
+        items: rows.map(
+          (row): CheckCandidate => ({
+            id: String(row.id),
+            externalId: String(row.external_id),
+            briefId: String(row.brief_id),
+            updatedAt: String(row.updated_at),
+            research: JSON.parse(String(row.item)) as ResearchItem,
+            brief: row.brief === null || row.brief === undefined ? undefined : (JSON.parse(String(row.brief)) as ResearchBrief),
+          }),
+        ),
+        publishedKeys: published.map((row) => String(row.dedupe_key)),
+      };
+    });
+  }
+
+  /** Stores a registered brief, replacing one with the same briefId. */
+  saveBrief(brief: ResearchBrief, at: string): Promise<void> {
+    return this.#tx(async () => {
+      await this.#exec("DELETE FROM briefs WHERE brief_id = ?", [brief.briefId]);
+      await this.#exec("INSERT INTO briefs (brief_id, brief, stored_at) VALUES (?, ?::JSON, ?)", [
+        brief.briefId,
+        canonicalJson(brief),
+        at,
+      ]);
+    });
+  }
+
+  /** Items now at rejected, newest first, then id. */
+  async latestRejections(limit: number): Promise<Rejection[]> {
+    const rows = await this.#all(
+      `SELECT id, external_id, title, stage, updated_at, CAST(failures AS VARCHAR) AS failures
+       FROM items WHERE stage = 'rejected' ORDER BY updated_at DESC, id LIMIT ?`,
+      [limit],
+    );
+    return rows.map((row) => ({
+      id: String(row.id),
+      externalId: String(row.external_id),
+      title: String(row.title),
+      rejectedAt: String(row.updated_at),
+      failures: failuresOf(row),
+    }));
+  }
+
   async getItem(id: string): Promise<ItemDetail | undefined> {
     const [row] = await this.#all(
-      `SELECT id, external_id, kind, stage, brief_id, created_at, updated_at, CAST(item AS VARCHAR) AS item
+      `SELECT id, external_id, kind, stage, brief_id, created_at, updated_at, CAST(item AS VARCHAR) AS item,
+         CAST(failures AS VARCHAR) AS failures
        FROM items WHERE id = ?`,
       [id],
     );
@@ -260,6 +390,7 @@ export class ContentStore {
           retrievedAt: String(s.retrieved_at),
           excerpt: String(s.excerpt),
         })),
+        failures: failuresOf(row),
       },
       history: events.map(
         (e): HistoryEntry => ({ at: String(e.at), actor: String(e.actor), stage: e.stage as Stage, reason: String(e.reason) }),

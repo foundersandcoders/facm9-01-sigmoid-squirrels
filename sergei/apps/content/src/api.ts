@@ -1,6 +1,7 @@
 // The documents the content server returns. Types only, shared by the app, the store and the CLI.
 import type { IngestResponse, Issue, ResearchItem, Source } from "../../../packages/research-contract/src/index";
-import type { Stage } from "./stages";
+import type { CheckFailure } from "./checks";
+import type { Stage } from "./lifecycle";
 
 /** The request header naming who made a change; recorded as the actor in the audit log. */
 export const ACTOR_HEADER = "x-content-actor";
@@ -26,6 +27,8 @@ export interface StoredItem {
   research: ResearchItem;
   /** Read from the sources table, in position order. */
   sources: Source[];
+  /** The failures of the last check run when the stage is rejected; otherwise empty. */
+  failures: CheckFailure[];
 }
 
 /** GET /api/items/:id */
@@ -48,10 +51,40 @@ export interface ItemList {
   items: ItemSummary[];
 }
 
+/** An item now at rejected, with the failures of the run that rejected it. */
+export interface Rejection {
+  id: string;
+  externalId: string;
+  title: string;
+  rejectedAt: string;
+  failures: CheckFailure[];
+}
+
 /** GET /api/status */
 export interface StatusDoc {
   stages: Record<Stage, number>;
   total: number;
+  /** At most 10 items now at rejected, newest first. */
+  rejections: Rejection[];
+}
+
+export interface CheckResult {
+  itemId: string;
+  externalId: string;
+  stage: "checked" | "rejected";
+  failures: CheckFailure[];
+}
+
+/** POST /api/checks */
+export interface CheckRunDoc {
+  results: CheckResult[];
+  checked: number;
+  rejected: number;
+}
+
+/** POST /api/briefs */
+export interface BriefDoc {
+  briefId: string;
 }
 
 export interface ErrorDoc {

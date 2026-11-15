@@ -57,6 +57,28 @@ _Avoid_: record, entry (an entry is EmDash's)
 Where an item is in its life: received, checked, staged, scheduled, published, rejected or withdrawn. Ingest puts every item in received.
 _Avoid_: status (the ingest response's per-item answer)
 
+**Lifecycle**:
+The rule that says which stage may follow which. Every stage change goes through it; a move it does not allow is refused.
+_Avoid_: workflow, state machine
+
+**Move**:
+A change of an item's stage, recorded in the audit log.
+_Avoid_: transition
+
+**Editorial check**:
+One fixed rule an item must meet before it can go on to the site: required fields, length limits, end after start, event window, event not in the past, sources reachable, not a duplicate of a published item. No model is involved.
+_Avoid_: validation (that is the research contract's, at ingest)
+
+**Check run**:
+One pass of every editorial check over every item at received. Each item moves to checked, or to rejected with its failures. An operator starts it.
+
+**Failure**:
+One editorial check an item did not meet: the check's name, a message and, where it applies, the path of the field. A rejected item keeps every failure of its last check run.
+_Avoid_: issue (a fault found when parsing), error
+
+**Registered brief**:
+A research brief the content server has stored, so that events sent for it can be checked against its window. An event whose brief is not registered is rejected.
+
 **Dedupe key**:
 The text that says two items are the same thing. Event: normalised title, the written start date and the normalised venue name. News: the canonical URL of the first source.
 
@@ -64,7 +86,7 @@ The text that says two items are the same thing. Event: normalised title, the wr
 An item whose dedupe key matches another stored item with a different `externalId`. Nothing is stored for it.
 
 **Resend**:
-An item sent again with the `externalId` of a stored item. It updates that item instead of creating another; an identical resend changes nothing.
+An item sent again with the `externalId` of a stored item. It updates that item instead of creating another; an identical resend changes nothing. A resend that changes the item sends it back to received, to be checked again; a withdrawn item stays withdrawn.
 
 **Audit log**:
 The add-only list of changes to stored items: time, actor, stage and reason. Duplicates and invalid items are not logged.

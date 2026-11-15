@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import { serve } from "@hono/node-server";
 import { createApp } from "./app";
 import { ContentStore } from "./store";
+import { createUrlChecker, DEFAULT_URL_TIMEOUT_MS } from "./url-checker";
 
 export const DEFAULT_PORT = 8788;
 export const DEFAULT_DB = "data/content.duckdb";
@@ -11,9 +12,14 @@ const HOSTNAME = "127.0.0.1";
 export async function startServer(options: {
   port: number;
   dbPath: string;
+  urlTimeoutMs?: number;
 }): Promise<{ port: number; address: string; close: () => Promise<void> }> {
   const store = await ContentStore.open(options.dbPath);
-  const app = createApp(store);
+  const checkUrl = createUrlChecker({
+    fetch: globalThis.fetch,
+    timeoutMs: options.urlTimeoutMs ?? DEFAULT_URL_TIMEOUT_MS,
+  });
+  const app = createApp(store, { checkUrl });
   try {
     const { server, info } = await new Promise<{ server: ReturnType<typeof serve>; info: AddressInfo }>((resolve, reject) => {
       const listening = serve({ fetch: app.fetch, port: options.port, hostname: HOSTNAME }, (bound) =>

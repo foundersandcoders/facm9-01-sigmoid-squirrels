@@ -4,9 +4,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { DuckDBInstance } from "@duckdb/node-api";
 import type { IngestResponse } from "../../../packages/research-contract/src/index";
-import { validBatches } from "../../../packages/research-contract/fixtures/index";
+import { demoBrief, validBatches } from "../../../packages/research-contract/fixtures/index";
 import { createApp } from "./app";
+import type { UrlAnswer } from "./checks";
 import { ContentStore } from "./store";
 
 type App = ReturnType<typeof createApp>;
@@ -98,5 +100,118 @@ describe("a database file opened twice", () => {
       { index: 0, status: "accepted", outcome: "updated", externalId: "news-example-lantern-evening-2030", itemId: "first-1" },
       { index: 1, status: "accepted", outcome: "updated", externalId: "news-example-ferry-timetable-2030", itemId: "first-2" },
     ]);
+  });
+});
+
+// The CP-03 schema as it is on the base branch, so a file can be made the way an older server made it.
+const CP03_SCHEMA = `
+CREATE SEQUENCE IF NOT EXISTS item_event_seq;
+CREATE TABLE IF NOT EXISTS items (
+  id VARCHAR PRIMARY KEY,
+  external_id VARCHAR NOT NULL UNIQUE,
+  kind VARCHAR NOT NULL,
+  stage VARCHAR NOT NULL,
+  brief_id VARCHAR NOT NULL,
+  region_slug VARCHAR NOT NULL,
+  title VARCHAR NOT NULL,
+  dedupe_key VARCHAR NOT NULL,
+  item JSON NOT NULL,
+  created_at VARCHAR NOT NULL,
+  updated_at VARCHAR NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sources (
+  item_id VARCHAR NOT NULL,
+  position INTEGER NOT NULL,
+  url VARCHAR NOT NULL,
+  title VARCHAR NOT NULL,
+  publisher VARCHAR NOT NULL,
+  retrieved_at VARCHAR NOT NULL,
+  excerpt VARCHAR NOT NULL
+);
+CREATE TABLE IF NOT EXISTS item_events (
+  id BIGINT PRIMARY KEY DEFAULT nextval('item_event_seq'),
+  item_id VARCHAR NOT NULL,
+  "at" VARCHAR NOT NULL,
+  actor VARCHAR NOT NULL,
+  stage VARCHAR NOT NULL,
+  reason VARCHAR NOT NULL
+);
+`;
+
+describe("a database file made before the editorial checks (C36)", () => {
+  it("gains failures and briefs without losing the stored item", async () => {
+    const path = join(folder, "old.duckdb");
+    const mixed = fixture("mixed");
+    const news = mixed.items.find((item) => item.kind === "news");
+    if (!news) throw new Error("no news item");
+    const first = news.sources[0];
+    if (!first) throw new Error("no source");
+    const storedAt = "2030-05-02T08:00:00.000Z";
+
+    const old = await DuckDBInstance.create(path);
+    const conn = await old.connect();
+    await conn.run(CP03_SCHEMA);
+    await conn.run(
+      `INSERT INTO items (id, external_id, kind, stage, brief_id, region_slug, title, dedupe_key, item, created_at, updated_at)
+       VALUES (?, ?, 'news', 'received', ?, ?, ?, ?, ?::JSON, ?, ?)`,
+      [
+        "old-1",
+        news.externalId,
+        mixed.briefId,
+        news.regionSlug,
+        news.title,
+        `news|${first.url}`,
+        JSON.stringify({ ...news, sources: [first] }),
+        storedAt,
+        storedAt,
+      ],
+    );
+    await conn.run(
+      "INSERT INTO sources (item_id, position, url, title, publisher, retrieved_at, excerpt) VALUES (?, 0, ?, ?, ?, ?, ?)",
+      ["old-1", first.url, first.title, first.publisher, first.retrievedAt, first.excerpt],
+    );
+    await conn.run(`INSERT INTO item_events (item_id, "at", actor, stage, reason) VALUES (?, ?, ?, 'received', ?)`, [
+      "old-1",
+      storedAt,
+      "news-scout",
+      `Received in brief ${mixed.briefId}`,
+    ]);
+    conn.closeSync();
+    old.closeSync();
+
+    const store = await ContentStore.open(path);
+    stores.push(store);
+    const answers: Record<string, UrlAnswer> = { [first.url]: { status: 404 } };
+    const app = createApp(store, {
+      now: clockFrom("2030-05-02T09:00:00.000Z"),
+      newId: idsFrom("new"),
+      checkUrl: async (url: string) => answers[url] ?? { status: 200 },
+    });
+
+    const detail = await body<{ item: { sources: unknown; failures: unknown; stage: string }; history: unknown[] }>(
+      app,
+      "/api/items/old-1",
+    );
+    expect(detail.item.stage).toBe("received");
+    expect(detail.item.sources).toEqual([first]);
+    expect(detail.item.failures).toEqual([]);
+    expect(detail.history).toEqual([
+      { at: storedAt, actor: "news-scout", stage: "received", reason: `Received in brief ${mixed.briefId}` },
+    ]);
+
+    const brief = await app.request("/api/briefs", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(demoBrief()),
+    });
+    expect(brief.status).toBe(200);
+
+    const run = await app.request("/api/checks", { method: "POST" });
+    expect(run.status).toBe(200);
+    const doc = (await run.json()) as { results: { itemId: string; stage: string }[] };
+    expect(doc.results).toEqual([expect.objectContaining({ itemId: "old-1", stage: "rejected" })]);
+
+    const status = await body<{ rejections: { id: string }[] }>(app, "/api/status");
+    expect(status.rejections.map((r) => r.id)).toEqual(["old-1"]);
   });
 });
