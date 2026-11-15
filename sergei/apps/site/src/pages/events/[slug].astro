@@ -1,0 +1,110 @@
+---
+import { getEmDashEntry, getEntryTerms } from "emdash";
+import { PortableText } from "emdash/ui";
+import Base from "../../layouts/Base.astro";
+import { buildEventPage, entryOrNotFound } from "../../lib/events";
+import { loadRegion } from "../../lib/region";
+
+export const prerender = false;
+
+const region = loadRegion();
+const slug = Astro.params.slug ?? "";
+// An unknown slug comes back as a not-found error; that is a 404, not a 500.
+const entry = entryOrNotFound(await getEmDashEntry("events", slug));
+// Terms are keyed by the database id, not the slug.
+const dbId = entry ? String(entry.data.id ?? entry.id) : "";
+const [category, tag] = entry
+  ? await Promise.all([getEntryTerms("events", dbId, "category"), getEntryTerms("events", dbId, "tag")])
+  : [[], []];
+const found = entry ? buildEventPage({ entry, terms: { category, tag }, region, now: new Date() }) : null;
+// getEmDashEntry also matches the database id; only the slug is the event's URL.
+const event = found && found.slug === slug ? found : null;
+if (!event) Astro.response.status = 404;
+
+Astro.response.headers.set("Cache-Control", "no-store");
+---
+
+{
+  event ? (
+    <Base title={`${event.title} | ${region.name}`}>
+      <article data-testid="event">
+        <h1 data-testid="event-title">{event.title}</h1>
+        {event.ended && <p data-testid="event-ended">This event has ended.</p>}
+        <p data-testid="event-when">
+          <time datetime={event.startsAt}>{event.startsAtText}</time>
+          {event.endsAt && event.endsAtText && (
+            <>
+              {" to "}
+              <time datetime={event.endsAt}>{event.endsAtText}</time>
+            </>
+          )}
+        </p>
+        {(event.venueName || event.venueAddress) && (
+          <p data-testid="event-venue">
+            {event.venueName}
+            {event.venueName && event.venueAddress && <br />}
+            {event.venueAddress && <span data-testid="event-address">{event.venueAddress}</span>}
+          </p>
+        )}
+        {event.price && <p data-testid="event-price">{event.price}</p>}
+        {event.bookingUrl && (
+          <p>
+            <a data-testid="event-booking" href={event.bookingUrl} rel="noopener noreferrer">
+              Book
+            </a>
+          </p>
+        )}
+        {event.summary && <p>{event.summary}</p>}
+        {event.body && (
+          <div data-testid="event-body" class="rich-text">
+            <PortableText value={event.body as never} />
+          </div>
+        )}
+        {(event.categories.length > 0 || event.tags.length > 0) && (
+          <ul data-testid="event-terms" class="filter-links">
+            {[...event.categories, ...event.tags].map((term) => (
+              <li>
+                <a href={term.href}>{term.label}</a>
+              </li>
+            ))}
+          </ul>
+        )}
+        {event.sources.length > 0 && (
+          <section data-testid="event-sources">
+            <h2>Sources</h2>
+            <ul>
+              {event.sources.map((source) => (
+                <li data-testid="event-source">
+                  {source.href ? (
+                    <a href={source.href} rel="noopener noreferrer">
+                      {source.title}
+                    </a>
+                  ) : (
+                    <span>{source.title}</span>
+                  )}
+                  {source.publisher && (
+                    <>
+                      {" "}
+                      <span data-testid="source-publisher">{source.publisher}</span>
+                    </>
+                  )}
+                  {source.excerpt && <p>{source.excerpt}</p>}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+        <p>
+          <a href="/events">All events</a>
+        </p>
+      </article>
+    </Base>
+  ) : (
+    <Base title={`Not found | ${region.name}`}>
+      <h1>Event not found</h1>
+      <p>
+        <a href="/events">All events</a>
+      </p>
+    </Base>
+  )
+}

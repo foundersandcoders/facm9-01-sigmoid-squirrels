@@ -22,16 +22,24 @@ const { title = region.name } = Astro.props;
         margin: 0 auto;
         max-width: 42rem;
         padding: 0 1rem 2rem;
+        overflow-wrap: anywhere;
       }
       header {
+        align-items: baseline;
         border-bottom: 1px solid #ccc;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 1rem;
         padding: 1rem 0;
       }
-      header a {
+      header > a {
         color: inherit;
         font-size: 1.5rem;
         font-weight: bold;
         text-decoration: none;
+      }
+      header nav a {
+        font-size: 1rem;
       }
       ul {
         list-style: none;
@@ -40,10 +48,36 @@ const { title = region.name } = Astro.props;
       li {
         margin-bottom: 1rem;
       }
+      .filter-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem 1rem;
+      }
+      .filter-links li {
+        margin-bottom: 0;
+      }
+      .rich-text img,
+      .rich-text table,
+      .rich-text pre {
+        max-width: 100%;
+      }
+      .rich-text pre {
+        overflow-x: auto;
+      }
+      .rich-text ul {
+        list-style: disc;
+        padding-left: 1.5rem;
+      }
+      a[aria-current="true"] {
+        font-weight: bold;
+      }
     </style>
   </head>
   <body>
-    <header><a href="/" data-testid="region-name">{region.name}</a></header>
+    <header>
+      <a href="/" data-testid="region-name">{region.name}</a>
+      <nav><a href="/events" data-testid="nav-events">Events</a></nav>
+    </header>
     <main>
       <slot />
     </main>

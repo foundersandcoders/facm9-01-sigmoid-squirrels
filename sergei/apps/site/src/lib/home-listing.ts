@@ -1,11 +1,7 @@
+import { type CmsEntry, instant, isPublished, text } from "./entry-values";
 import type { Region } from "./region";
 
-/** An entry as EmDash returns it from a collection query. */
-export interface CmsEntry {
-  id: string;
-  status?: string;
-  data: Record<string, unknown>;
-}
+export type { CmsEntry } from "./entry-values";
 
 export interface EventItem {
   id: string;
@@ -34,24 +30,6 @@ export interface HomeListing {
 
 type RegionFormat = Pick<Region, "timeZone" | "locale">;
 
-function text(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  return trimmed === "" ? null : trimmed;
-}
-
-function instant(value: unknown): Date | null {
-  let date: Date;
-  if (value instanceof Date) date = value;
-  else if (typeof value === "string" && value.trim() !== "") date = new Date(value);
-  else return null;
-  return Number.isNaN(date.getTime()) ? null : date;
-}
-
-function isListed(entry: CmsEntry): boolean {
-  return entry.status === undefined || entry.status === "published";
-}
-
 /** Turns the published events and news EmDash returns into what the home page shows. */
 export function buildHomeListing(
   entries: { events: readonly CmsEntry[]; news: readonly CmsEntry[] },
@@ -66,7 +44,7 @@ export function buildHomeListing(
 
   const events: { item: EventItem; time: number }[] = [];
   for (const entry of entries.events) {
-    if (!isListed(entry)) continue;
+    if (!isPublished(entry)) continue;
     const title = text(entry.data.title);
     const start = instant(entry.data.starts_at);
     if (title === null || start === null) continue;
@@ -87,7 +65,7 @@ export function buildHomeListing(
 
   const news: { item: NewsItem; time: number | null }[] = [];
   for (const entry of entries.news) {
-    if (!isListed(entry)) continue;
+    if (!isPublished(entry)) continue;
     const title = text(entry.data.title);
     if (title === null) continue;
     const happened = instant(entry.data.happened_at);

@@ -1,0 +1,93 @@
+---
+import { getEmDashCollection, getTermsForEntries } from "emdash";
+import Base from "../../layouts/Base.astro";
+import { buildEventsPage } from "../../lib/events";
+import { loadRegion } from "../../lib/region";
+
+export const prerender = false;
+
+const region = loadRegion();
+// No `limit`: one call returns every published event. A later `limit` must follow `nextCursor`.
+const { entries, error } = await getEmDashCollection("events", { status: "published" });
+if (error) throw error;
+// Terms are keyed by the database id, not the slug.
+const ids = entries.map((entry) => String(entry.data.id ?? entry.id));
+const [category, tag] = await Promise.all([
+  getTermsForEntries("events", ids, "category"),
+  getTermsForEntries("events", ids, "tag"),
+]);
+const page = buildEventsPage({
+  entries,
+  terms: { category, tag },
+  region,
+  query: Astro.url.searchParams,
+  now: new Date(),
+});
+
+Astro.response.headers.set("Cache-Control", "no-store");
+---
+
+<Base title={`Events | ${region.name}`}>
+  <h1>Events</h1>
+  <nav data-testid="event-filters" aria-label="Filter events">
+    {
+      page.categories.length > 0 && (
+        <div role="group" aria-labelledby="filter-categories">
+          <h2 id="filter-categories">Categories</h2>
+          <ul class="filter-links">
+            {page.categories.map((link) => (
+              <li>
+                <a href={link.href} data-testid="filter-category" aria-current={link.active ? "true" : undefined}>
+                  {link.label}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )
+    }
+    {
+      page.tags.length > 0 && (
+        <div role="group" aria-labelledby="filter-tags">
+          <h2 id="filter-tags">Tags</h2>
+          <ul class="filter-links">
+            {page.tags.map((link) => (
+              <li>
+                <a href={link.href} data-testid="filter-tag" aria-current={link.active ? "true" : undefined}>
+                  {link.label}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )
+    }
+    {
+      page.clearHref && (
+        <p>
+          <a href={page.clearHref} data-testid="filter-clear">
+            Show all events
+          </a>
+        </p>
+      )
+    }
+  </nav>
+  {
+    page.emptyText ? (
+      <p data-testid="events-empty">{page.emptyText}</p>
+    ) : (
+      <ul data-testid="events-list">
+        {page.rows.map((row) => (
+          <li data-testid="event-row">
+            <h2>
+              <a href={row.href}>{row.title}</a>
+            </h2>
+            <time datetime={row.startsAt}>{row.startsAtText}</time>
+            {row.venueName && <p>{row.venueName}</p>}
+            {row.summary && <p>{row.summary}</p>}
+          </li>
+        ))}
+      </ul>
+    )
+  }
+</Base>
