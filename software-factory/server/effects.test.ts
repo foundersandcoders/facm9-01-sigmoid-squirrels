@@ -128,6 +128,42 @@ describe("git and the gate, against a real repository", () => {
     ]);
   });
 
+  it("never stages installed packages, even in a nested package the .gitignore does not cover", async () => {
+    const fx = createEffects(config);
+    const { worktree } = await fx.createWorktree(task);
+    mkdirSync(join(worktree, "packages", "p", "node_modules", "dep"), { recursive: true });
+    writeFileSync(join(worktree, "packages", "p", "node_modules", "dep", "index.js"), "module.exports = 1;\n");
+    writeFileSync(join(worktree, "packages", "p", "index.ts"), "export const p = 1;\n");
+    const paths = (await fx.diff(worktree)).map((c) => c.path);
+    expect(paths).toContain("packages/p/index.ts");
+    expect(paths.some((p) => p.includes("node_modules"))).toBe(false);
+    rmSync(join(worktree, "packages"), { recursive: true });
+    await fx.diff(worktree);
+  });
+
+  it("checks new tests for lint errors and escape hatches, not only type errors", async () => {
+    // The lint stand-in fails on a file containing BAD; node -e puts the first file in argv[1].
+    const lint = ["node", "-e", "process.exit(require('fs').readFileSync(process.argv[1],'utf8').includes('BAD')?1:0)"];
+    const fx = createEffects({ ...config, lintCommand: lint });
+    const { worktree } = await fx.createWorktree(task);
+    const file = join(worktree, "src", "t.test.ts");
+    const check = () => fx.typecheckTests(worktree, ["src/t.test.ts"]);
+
+    writeFileSync(file, "// oxlint-disable-next-line no-console\nconsole.log(1);\n");
+    let result = await check();
+    expect(result.ok).toBe(false);
+    expect(result.steps.find((s) => s.name === "escape hatches")).toMatchObject({ ok: false, output: "The new tests add: 1 more `lint disable`." });
+
+    writeFileSync(file, "export const BAD = 1;\n");
+    result = await check();
+    expect(result.steps.find((s) => s.name === "lint")?.ok).toBe(false);
+    expect(result.steps.find((s) => s.name === "escape hatches")?.ok).toBe(true);
+
+    writeFileSync(file, "export const good = 1;\n");
+    expect((await check()).ok).toBe(true);
+    rmSync(file);
+  });
+
   it("lets one task at a time use the merge-base checkout", async () => {
     const fx = createEffects(config);
     const { worktree } = await fx.createWorktree(task);

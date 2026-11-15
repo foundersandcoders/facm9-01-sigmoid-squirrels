@@ -761,6 +761,23 @@ describe("after the PR: the factory never merges", () => {
     expect(fakes.ready.at(-1)).toMatchObject({ ready: true });
   });
 
+  it("rides out a GitHub outage while watching the PR, and carries on once it passes", async () => {
+    fakes.mergeWhenReady = false;
+    const task = await newTask();
+    expect((await drive(task.id)).at(-1)).toBe("awaiting_merge");
+    const status = fakes.prStatus.bind(fakes);
+    let calls = 0;
+    fakes.prStatus = async () => {
+      if (calls++ === 0) throw new Error("gh pr view 42 failed (exit 1): HTTP 502: 502 Bad Gateway (https://api.github.com/graphql)");
+      return status();
+    };
+    await orch.step(task.id);
+    expect((await get(task.id)).status).toBe("awaiting_merge");
+    expect((await db.eventsSince(0, 500)).some((e) => e.type === "transient_error")).toBe(true);
+    fakes.pr.state = "MERGED";
+    expect((await drive(task.id)).at(-1)).toBe("done");
+  });
+
   it("escalates when the PR is closed without a merge", async () => {
     fakes.mergeWhenReady = false;
     const task = await newTask();

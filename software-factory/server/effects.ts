@@ -63,6 +63,12 @@ function statusOf(url: string): Promise<number> {
 }
 
 /** A change to one of these files makes the gate reinstall dependencies first. */
+/**
+ * Stage the whole change, but never installed packages: a project whose .gitignore only ignores the top-level
+ * node_modules would otherwise get pnpm's symlinks in nested packages committed.
+ */
+const ADD_ALL = ["git", "add", "-A", "--", ".", ":(exclude,glob)**/node_modules/**"];
+
 const DEPENDENCY_FILE = new RegExp(`(^|/)(${["package.json", "pnpm-workspace.yaml", ...Object.values(LOCKFILES)].map((f) => f.replace(/\./g, "\\.")).join("|")})$`);
 
 /** Run a command without a shell. Never throws on a non-zero exit; `NODE_OPTIONS` is dropped. */
@@ -389,7 +395,7 @@ export function createEffects(config: EffectsConfig): Effects {
     },
 
     async diff(worktree) {
-      await must(["git", "add", "-A", "."], worktree);
+      await must(ADD_ALL, worktree);
       const mb = await mergeBase(worktree);
       const [names, nums] = await Promise.all([
         must(["git", "diff", "--cached", "--relative", "--name-status", "-M", mb], worktree),
@@ -445,14 +451,24 @@ export function createEffects(config: EffectsConfig): Effects {
     },
 
     async typecheckTests(worktree, files) {
+      const steps: GateStep[] = [];
       const types = await typeErrors(worktree);
-      if (types.ok) return { ok: true, steps: [{ name: "typecheck", ok: true, output: "" }] };
       const wanted = new Set(files);
-      const faults = types.errors.filter((e) => wanted.has(e.file) && !isNotYetImplemented(e));
-      return {
-        ok: faults.length === 0,
-        steps: [{ name: "typecheck", ok: faults.length === 0, output: faults.slice(0, 30).map((e) => e.line).join("\n") }],
-      };
+      const faults = types.ok ? [] : types.errors.filter((e) => wanted.has(e.file) && !isNotYetImplemented(e));
+      steps.push({ name: "typecheck", ok: faults.length === 0, output: faults.slice(0, 30).map((e) => e.line).join("\n") });
+      // Lint and escape hatches too: the implement gate checks both, and implement may not edit a locked test.
+      const scripts = files.filter((p) => /\.(c|m)?(t|j)sx?$/.test(p));
+      if (scripts.length && config.lintCommand) {
+        const r = await run([...config.lintCommand, ...scripts], worktree);
+        steps.push({ name: "lint", ok: r.code === 0, output: r.code === 0 ? "" : tail(`${r.stdout}\n${r.stderr}`) });
+      }
+      if (scripts.length) {
+        await must(ADD_ALL, worktree);
+        const mb = await mergeBase(worktree);
+        const hatches = addedHatches(await must(["git", "diff", "--cached", "--relative", mb, "--", ...scripts], worktree));
+        steps.push({ name: "escape hatches", ok: hatches.length === 0, output: hatches.length ? `The new tests add: ${hatches.join(", ")}.` : "" });
+      }
+      return { ok: steps.every((s) => s.ok), steps };
     },
 
     async runTests(worktree, files) {
@@ -461,7 +477,7 @@ export function createEffects(config: EffectsConfig): Effects {
     },
 
     async commitAndPush(worktree, branch, message, force) {
-      await must(["git", "add", "-A", "."], worktree);
+      await must(ADD_ALL, worktree);
       const staged = await run(["git", "diff", "--cached", "--quiet"], worktree);
       if (staged.code !== 0) await must(["git", "commit", "--no-verify", "-m", message], worktree);
       // After a move onto the base the branch no longer contains the remote commits; the lease refuses the
@@ -475,7 +491,7 @@ export function createEffects(config: EffectsConfig): Effects {
       const tip = await must(["git", "rev-parse", baseRef], worktree);
       if (mb === tip) return { upToDate: true, conflicts: [] };
       const root = await must(["git", "rev-parse", "--show-toplevel"], worktree);
-      await must(["git", "add", "-A", "."], worktree);
+      await must(ADD_ALL, worktree);
       const scratch = mkdtempSync(join(tmpdir(), "factory-sync-"));
       const patch = join(scratch, "change.patch");
       try {

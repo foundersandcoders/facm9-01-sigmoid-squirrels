@@ -215,7 +215,13 @@ export class Orchestrator {
       if (AGENT_STAGES.has(task.status)) return await this.agentStage(task, task.status as AgentStage);
     } catch (error) {
       const task = await this.db.getTask(taskId);
-      if (task) await this.escalate(task, `The factory failed: ${(error as Error).message}`);
+      const message = (error as Error).message;
+      // A passing network or GitHub outage is not the task's fault: note it and take the same step on the next tick.
+      if (task && isTransient(message)) {
+        await this.db.recordEvent(task.id, "transient_error", { stage: task.status, message: message.slice(0, 500) });
+        return;
+      }
+      if (task) await this.escalate(task, `The factory failed: ${message}`);
     } finally {
       this.busy.delete(taskId);
     }
@@ -482,10 +488,10 @@ export class Orchestrator {
     if (files.length === 0 || missing.length > 0) {
       return this.escalate(task, `The test phase wrote no usable test files. Missing: ${missing.join(", ") || "all"}`);
     }
-    // Implement cannot edit locked tests, so type faults in them must be fixed now.
+    // Implement cannot edit locked tests, so type, lint and escape-hatch faults in them must be fixed now.
     const types = await this.effects.typecheckTests(worktree, files);
     if (!types.ok) {
-      return this.fail(task, "test_writing", "The new tests add type errors", failedSteps(types, "on the new tests"));
+      return this.fail(task, "test_writing", "The new tests fail the checks", failedSteps(types, "on the new tests"));
     }
     // Back from implement with test fixes: the code exists, so the implement gate runs the tests instead.
     if (task.context.codeExists) {
@@ -839,6 +845,11 @@ export function factoryFooter(task: Task): string {
     "",
     "🤖 Generated with [Claude Code](https://claude.com/claude-code)",
   ].join("\n");
+}
+
+/** Errors from a passing outage of the network or GitHub, worth retrying rather than escalating. */
+export function isTransient(message: string): boolean {
+  return /HTTP 5\d\d|Bad Gateway|Service Unavailable|Gateway Time-?out|ECONNRESET|ETIMEDOUT|EAI_AGAIN|Could not resolve host|Connection timed out|TLS handshake timeout/i.test(message);
 }
 
 function strings(value: unknown): string[] {
