@@ -4,6 +4,54 @@
 
 The platform publishes events and news for one region. Research agents (not built yet) gather items for the region and send them to a content server. The content server stores and checks them, and an EmDash site publishes them. The region is configuration, so the same code serves any city or area. The demo region is the fictional "Riverbend".
 
+## Architecture
+
+Two loops. The **content loop** runs the platform: every night research agents find events and news, the content server stores and checks them, and the site publishes them through the day. The **build loop** changes the platform's code: the software factory turns GitHub issues into tested pull requests.
+
+```mermaid
+flowchart TB
+    subgraph CONTENT["Content loop: runs every night, no person needed"]
+        direction LR
+        SCHED["Nightly scheduler<br/>(planned)"] --> PLAN["Brief planner<br/>region, topics, window<br/>(planned)"]
+        PLAN --> RA["Research agents<br/>Claude + web search/fetch<br/>(planned)"]
+        RA -- "ResearchBatch<br/>(research contract)" --> CS
+        subgraph CS["Content server: apps/content"]
+            direction TB
+            ING["Ingest + dedupe<br/>(built)"] --> DB[("DuckDB<br/>items, sources, audit log")]
+            DB --> CHK["Editorial checks<br/>(#7, next)"]
+            CHK --> PUB["Publisher: drafts to EmDash<br/>(#8)"]
+            PUB --> CYC["Publication cycle: slots<br/>(#12)"]
+        end
+        PUB -- "REST API, drafts only" --> CMS
+        CYC -- "publish at slot time" --> CMS
+        subgraph SITE["Site: apps/site"]
+            direction TB
+            CMS["EmDash CMS + admin<br/>SQLite (built)"] --> WEB["Astro pages: home, events, news<br/>(built)"]
+        end
+        WEB --> READERS(["Readers"])
+        EDITORS(["Editors (optional)"]) -. "edit, unpublish, reschedule" .-> CMS
+    end
+
+    subgraph BUILD["Build loop: changes the code"]
+        direction LR
+        ISSUES[("GitHub issues")] --> SF["Software factory<br/>software-factory/ on main"]
+        SF -- "draft PR" --> CI["CI: lint, typecheck, test"]
+        CI -- "green: ready" --> MERGE["Merge into factory/main"]
+    end
+    MERGE -. "ships the code for" .-> CONTENT
+```
+
+| Piece | Where it runs | Stores | Talks to |
+| --- | --- | --- | --- |
+| Research contract (`packages/research-contract`) | A library, used by both sides | Nothing | Defines the brief, items and batches; the JSON Schema is for agents in any language |
+| Research agents (planned) | A nightly job on the platform's host | Nothing; they return batches | The web (search and fetch), then the content server's API |
+| Content server (`apps/content`) | One process, `127.0.0.1` only | DuckDB: items, sources, the audit log, publications | Receives batches; writes drafts to EmDash's REST API |
+| EmDash (`apps/site`) | Inside the Astro server | SQLite: the entries editors see | Serves the admin and the content the pages read |
+| Site (`apps/site`) | The Astro server | Nothing of its own | Reads EmDash; readers |
+| Software factory (`software-factory/` on `main`) | The team box | Its own DuckDB, outside the repo | GitHub (issues, PRs, CI) and Claude |
+
+The content server is the only writer of its database, and it writes to EmDash only as drafts through the API. Editors keep the final say: an edit or unpublish in the admin is never overwritten. How the nightly research loop should work is scoped, as a draft with open decisions, in [`sergei/specs/research-loop.md`](sergei/specs/research-loop.md).
+
 ## What's built
 
 All of it is in `sergei/`, a pnpm workspace. The spec is [`sergei/specs/content-platform.md`](sergei/specs/content-platform.md), split into issues #4 to #13 (parent #3).
