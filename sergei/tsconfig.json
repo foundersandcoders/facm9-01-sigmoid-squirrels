@@ -25,6 +25,9 @@
     "playwright.config.ts",
     "apps/*/src",
     "apps/*/scripts",
-    "packages/*/src"
+    "packages/*/src",
+    "packages/*/scripts",
+    "packages/*/fixtures",
+    "packages/*/test"
   ]
 }
