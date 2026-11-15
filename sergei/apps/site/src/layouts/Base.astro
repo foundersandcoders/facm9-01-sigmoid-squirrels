@@ -29,8 +29,13 @@ const { title = region.name } = Astro.props;
         border-bottom: 1px solid #ccc;
         display: flex;
         flex-wrap: wrap;
-        gap: 1rem;
+        gap: 0.5rem 1.5rem;
         padding: 1rem 0;
+      }
+      header nav {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem 1rem;
       }
       header > a {
         color: inherit;
@@ -40,6 +45,26 @@ const { title = region.name } = Astro.props;
       }
       header nav a {
         font-size: 1rem;
+      }
+      main {
+        overflow-wrap: anywhere;
+      }
+      img,
+      video,
+      iframe {
+        height: auto;
+        max-width: 100%;
+      }
+      pre {
+        overflow-x: auto;
+      }
+      .filters {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.25rem 0.75rem;
+      }
+      .filters li {
+        margin-bottom: 0;
       }
       ul {
         list-style: none;
@@ -76,7 +101,10 @@ const { title = region.name } = Astro.props;
   <body>
     <header>
       <a href="/" data-testid="region-name">{region.name}</a>
-      <nav><a href="/events" data-testid="nav-events">Events</a></nav>
+      <nav>
+        <a href="/events" data-testid="nav-events">Events</a>
+        <a href="/news" data-testid="nav-news">News</a>
+      </nav>
     </header>
     <main>
       <slot />
