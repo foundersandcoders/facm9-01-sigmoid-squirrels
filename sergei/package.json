@@ -16,7 +16,8 @@
     "factory:server": "tsx watch server/index.ts",
     "factory:seed": "tsx server/seed.ts",
     "factory": "tsx cli/bin.ts",
-    "site:dev": "pnpm --filter site run dev"
+    "site:dev": "pnpm --filter site run dev",
+    "contract:schema": "tsx packages/research-contract/scripts/generate-json-schema.ts"
   },
   "dependencies": {
     "@duckdb/node-api": "2.0.0-r.1",

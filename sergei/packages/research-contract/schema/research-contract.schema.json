@@ -1,0 +1,763 @@
+{
+  "$defs": {
+    "BatchEnvelope": {
+      "additionalProperties": false,
+      "properties": {
+        "briefId": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "items": {
+          "items": {},
+          "type": "array"
+        },
+        "schemaVersion": {
+          "const": 1,
+          "type": "number"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "briefId",
+        "items"
+      ],
+      "type": "object"
+    },
+    "Image": {
+      "additionalProperties": false,
+      "properties": {
+        "alt": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "credit": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "licence": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "url": {
+          "format": "uri",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "alt",
+        "credit",
+        "licence"
+      ],
+      "type": "object"
+    },
+    "IngestResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "briefId": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "results": {
+          "items": {
+            "$ref": "#/$defs/IngestResult"
+          },
+          "type": "array"
+        },
+        "schemaVersion": {
+          "const": 1,
+          "type": "number"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "briefId",
+        "results"
+      ],
+      "type": "object"
+    },
+    "IngestResult": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "externalId": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "index": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "itemId": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "outcome": {
+              "enum": [
+                "created",
+                "updated"
+              ],
+              "type": "string"
+            },
+            "status": {
+              "const": "accepted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "index",
+            "status",
+            "externalId",
+            "itemId",
+            "outcome"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "duplicateOf": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "externalId": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "index": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "status": {
+              "const": "duplicate",
+              "type": "string"
+            }
+          },
+          "required": [
+            "index",
+            "status",
+            "externalId",
+            "duplicateOf"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "externalId": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "index": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "issues": {
+              "items": {
+                "$ref": "#/$defs/Issue"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "status": {
+              "const": "invalid",
+              "type": "string"
+            }
+          },
+          "required": [
+            "index",
+            "status",
+            "issues"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Issue": {
+      "additionalProperties": false,
+      "properties": {
+        "message": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "path": {
+          "description": "Dot-joined path to the field; empty for the whole input.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "message"
+      ],
+      "type": "object"
+    },
+    "Region": {
+      "additionalProperties": false,
+      "properties": {
+        "boundingBox": {
+          "additionalProperties": false,
+          "properties": {
+            "east": {
+              "maximum": 180,
+              "minimum": -180,
+              "type": "number"
+            },
+            "north": {
+              "maximum": 90,
+              "minimum": -90,
+              "type": "number"
+            },
+            "south": {
+              "maximum": 90,
+              "minimum": -90,
+              "type": "number"
+            },
+            "west": {
+              "maximum": 180,
+              "minimum": -180,
+              "type": "number"
+            }
+          },
+          "required": [
+            "west",
+            "south",
+            "east",
+            "north"
+          ],
+          "type": "object"
+        },
+        "country": {
+          "description": "ISO 3166-1 alpha-2 code.",
+          "pattern": "^[A-Z]{2}$",
+          "type": "string"
+        },
+        "locale": {
+          "description": "BCP 47 language tag.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "slug": {
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "type": "string"
+        },
+        "timeZone": {
+          "description": "IANA time zone name.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "slug",
+        "name",
+        "timeZone",
+        "locale",
+        "country"
+      ],
+      "type": "object"
+    },
+    "ResearchBatch": {
+      "additionalProperties": false,
+      "properties": {
+        "briefId": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/ResearchItem"
+          },
+          "type": "array"
+        },
+        "schemaVersion": {
+          "const": 1,
+          "type": "number"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "briefId",
+        "items"
+      ],
+      "type": "object"
+    },
+    "ResearchBrief": {
+      "additionalProperties": false,
+      "properties": {
+        "briefId": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "excludeUrls": {
+          "items": {
+            "format": "uri",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "issuedAt": {
+          "description": "ISO 8601 date-time with seconds and an offset (Z or ±hh:mm).",
+          "format": "date-time",
+          "type": "string"
+        },
+        "kinds": {
+          "description": "Each kind at most once.",
+          "items": {
+            "enum": [
+              "event",
+              "news"
+            ],
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "language": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "maxItems": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "region": {
+          "$ref": "#/$defs/Region"
+        },
+        "topics": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "window": {
+          "additionalProperties": false,
+          "properties": {
+            "from": {
+              "description": "ISO 8601 date-time with seconds and an offset (Z or ±hh:mm).",
+              "format": "date-time",
+              "type": "string"
+            },
+            "to": {
+              "description": "ISO 8601 date-time with seconds and an offset. Must be a later instant than from.",
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          "required": [
+            "from",
+            "to"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "briefId",
+        "region",
+        "kinds",
+        "topics",
+        "window",
+        "maxItems",
+        "language",
+        "issuedAt"
+      ],
+      "type": "object"
+    },
+    "ResearchItem": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "agent": {
+              "additionalProperties": false,
+              "properties": {
+                "model": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "name": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "runId": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "model"
+              ],
+              "type": "object"
+            },
+            "body": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "categories": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "confidence": {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            "event": {
+              "additionalProperties": false,
+              "properties": {
+                "allDay": {
+                  "type": "boolean"
+                },
+                "bookingUrl": {
+                  "format": "uri",
+                  "type": "string"
+                },
+                "endsAt": {
+                  "description": "ISO 8601 date-time with seconds and an offset. Must be a later instant than startsAt.",
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "organiser": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "price": {
+                  "anyOf": [
+                    {
+                      "const": "free",
+                      "type": "string"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "currency": {
+                          "pattern": "^[A-Z]{3}$",
+                          "type": "string"
+                        },
+                        "max": {
+                          "description": "Must not be less than min.",
+                          "type": "number"
+                        },
+                        "min": {
+                          "minimum": 0,
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "min",
+                        "max",
+                        "currency"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "startsAt": {
+                  "description": "ISO 8601 date-time with seconds and an offset (Z or ±hh:mm).",
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "venue": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "address": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "lat": {
+                      "description": "Latitude in degrees. Give lat and lng together or neither.",
+                      "maximum": 90,
+                      "minimum": -90,
+                      "type": "number"
+                    },
+                    "lng": {
+                      "description": "Longitude in degrees. Give lat and lng together or neither.",
+                      "maximum": 180,
+                      "minimum": -180,
+                      "type": "number"
+                    },
+                    "name": {
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "startsAt",
+                "allDay",
+                "venue"
+              ],
+              "type": "object"
+            },
+            "externalId": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "images": {
+              "items": {
+                "$ref": "#/$defs/Image"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "event",
+              "type": "string"
+            },
+            "regionSlug": {
+              "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+              "type": "string"
+            },
+            "researchedAt": {
+              "description": "ISO 8601 date-time with seconds and an offset (Z or ±hh:mm).",
+              "format": "date-time",
+              "type": "string"
+            },
+            "schemaVersion": {
+              "const": 1,
+              "type": "number"
+            },
+            "sources": {
+              "items": {
+                "$ref": "#/$defs/Source"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "summary": {
+              "maxLength": 300,
+              "minLength": 1,
+              "type": "string"
+            },
+            "tags": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": {
+              "maxLength": 140,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "schemaVersion",
+            "externalId",
+            "title",
+            "summary",
+            "body",
+            "regionSlug",
+            "categories",
+            "tags",
+            "sources",
+            "confidence",
+            "researchedAt",
+            "agent",
+            "kind",
+            "event"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "agent": {
+              "additionalProperties": false,
+              "properties": {
+                "model": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "name": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "runId": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "model"
+              ],
+              "type": "object"
+            },
+            "body": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "categories": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "confidence": {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            "externalId": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "images": {
+              "items": {
+                "$ref": "#/$defs/Image"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "news",
+              "type": "string"
+            },
+            "news": {
+              "additionalProperties": false,
+              "properties": {
+                "happenedAt": {
+                  "description": "ISO 8601 date-time with seconds and an offset (Z or ±hh:mm).",
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "location": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "organisations": {
+                  "items": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "people": {
+                  "items": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "happenedAt"
+              ],
+              "type": "object"
+            },
+            "regionSlug": {
+              "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+              "type": "string"
+            },
+            "researchedAt": {
+              "description": "ISO 8601 date-time with seconds and an offset (Z or ±hh:mm).",
+              "format": "date-time",
+              "type": "string"
+            },
+            "schemaVersion": {
+              "const": 1,
+              "type": "number"
+            },
+            "sources": {
+              "items": {
+                "$ref": "#/$defs/Source"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "summary": {
+              "maxLength": 300,
+              "minLength": 1,
+              "type": "string"
+            },
+            "tags": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": {
+              "maxLength": 140,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "schemaVersion",
+            "externalId",
+            "title",
+            "summary",
+            "body",
+            "regionSlug",
+            "categories",
+            "tags",
+            "sources",
+            "confidence",
+            "researchedAt",
+            "agent",
+            "kind",
+            "news"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Source": {
+      "additionalProperties": false,
+      "properties": {
+        "excerpt": {
+          "maxLength": 500,
+          "minLength": 1,
+          "type": "string"
+        },
+        "publisher": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "retrievedAt": {
+          "description": "ISO 8601 date-time with seconds and an offset (Z or ±hh:mm).",
+          "format": "date-time",
+          "type": "string"
+        },
+        "title": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "url": {
+          "format": "uri",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "title",
+        "publisher",
+        "retrievedAt",
+        "excerpt"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "schemaVersion": 1,
+  "title": "Research contract"
+}

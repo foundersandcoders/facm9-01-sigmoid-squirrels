@@ -23,7 +23,7 @@ export default defineConfig({
       "shared/**/*.test.ts",
       "cli/**/*.test.ts",
       "apps/*/{src,scripts}/**/*.test.ts",
-      "packages/*/src/**/*.test.ts",
+      "packages/*/{src,scripts,test}/**/*.test.ts",
     ],
   },
 });
