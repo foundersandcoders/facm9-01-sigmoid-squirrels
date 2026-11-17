@@ -48,6 +48,7 @@ if (found === null) Astro.response.status = 404;
             Updated <time datetime={found.updated.at}>{found.updated.text}</time>
           </p>
         )}
+        {found.summary && <p data-testid="article-summary">{found.summary}</p>}
         {found.body && (
           <div data-testid="article-body">
             <PortableText value={found.body} />

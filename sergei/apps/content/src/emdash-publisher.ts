@@ -1,6 +1,7 @@
 /**
  * The EmDash publisher: the publisher port over the EmDash REST API. Content writes ask for a draft;
- * schedule, publish and unpublish send no content and are followed by a read for the new `_rev`.
+ * publish, unpublish and clear-schedule send an empty JSON object; every write is JSON. Schedule,
+ * clear-schedule, publish and unpublish are followed by a read for the new `_rev`.
  * Hides the paths, the bearer token, the answer envelope, 409 and 404, and term lookup. Error
  * messages never carry the token.
  */
@@ -68,15 +69,18 @@ export function createEmdashPublisher(options: { fetch: typeof fetch; baseUrl: s
   const redact = (text: string) => (options.token === "" ? text : text.split(options.token).join("***"));
 
   async function request(method: string, path: string, body?: unknown): Promise<Answer> {
+    // Every write is JSON, with `{}` when there is no content: Astro refuses a POST with no
+    // content type as a cross-site form submission.
+    const isWrite = method !== "GET";
     let res: Response;
     try {
       res = await options.fetch(`${base}${path}`, {
         method,
         headers: {
           authorization: `Bearer ${options.token}`,
-          ...(body === undefined ? {} : { "content-type": "application/json" }),
+          ...(isWrite ? { "content-type": "application/json" } : {}),
         },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        ...(isWrite ? { body: JSON.stringify(body ?? {}) } : {}),
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

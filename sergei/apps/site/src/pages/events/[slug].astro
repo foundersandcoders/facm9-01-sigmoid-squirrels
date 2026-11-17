@@ -54,7 +54,7 @@ Astro.response.headers.set("Cache-Control", "no-store");
             </a>
           </p>
         )}
-        {event.summary && <p>{event.summary}</p>}
+        {event.summary && <p data-testid="event-summary">{event.summary}</p>}
         {event.body && (
           <div data-testid="event-body" class="rich-text">
             <PortableText value={event.body as never} />
