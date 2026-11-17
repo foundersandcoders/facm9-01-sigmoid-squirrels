@@ -72,6 +72,8 @@ describe("readEntry", () => {
     expect(requests[0]?.method).toBe("GET");
     expect(requests[0]?.url).toBe(ENTRY_URL);
     expect(requests[0]?.headers.get("authorization")).toBe(`Bearer ${TOKEN}`);
+    expect(requests[0]?.headers.get("content-type")).toBeNull();
+    expect(requests[0]?.body).toBeUndefined();
   });
 
   it.each([
@@ -99,12 +101,15 @@ describe("the four writes", () => {
     expect(post.url).toBe(`${ENTRY_URL}/schedule`);
     expect(post.body).toEqual({ scheduledAt: AT });
     expect(post.headers.get("authorization")).toBe(`Bearer ${TOKEN}`);
+    expect(post.headers.get("content-type")).toContain("application/json");
     expect(read.method).toBe("GET");
     expect(read.url).toBe(ENTRY_URL);
     expect(read.headers.get("authorization")).toBe(`Bearer ${TOKEN}`);
+    expect(read.headers.get("content-type")).toBeNull();
+    expect(read.body).toBeUndefined();
   });
 
-  it("clearSchedule deletes the schedule, then reads the new rev", async () => {
+  it("clearSchedule deletes the schedule with an empty JSON object, then reads the new rev", async () => {
     const { publisher, requests } = publisherWith([written("draft"), got("draft", "r7")]);
     expect(await publisher.clearSchedule(REF)).toEqual({ outcome: "done", rev: "r7" });
     expect(requests.map((r) => [r.method, r.url])).toEqual([
@@ -112,20 +117,27 @@ describe("the four writes", () => {
       ["GET", ENTRY_URL],
     ]);
     expect(requests[0]?.headers.get("authorization")).toBe(`Bearer ${TOKEN}`);
+    expect(requests[0]?.body).toEqual({});
+    expect(requests[0]?.headers.get("content-type")).toContain("application/json");
+    expect(requests[1]?.headers.get("content-type")).toBeNull();
+    expect(requests[1]?.body).toBeUndefined();
   });
 
-  it("publish posts to the publish route with no content, then reads the new rev", async () => {
+  it("publish posts to the publish route with an empty JSON object, then reads the new rev", async () => {
     const { publisher, requests } = publisherWith([written("published"), got("published", "r8")]);
     expect(await publisher.publish(REF)).toEqual({ outcome: "done", rev: "r8" });
     expect(requests.map((r) => [r.method, r.url])).toEqual([
       ["POST", `${ENTRY_URL}/publish`],
       ["GET", ENTRY_URL],
     ]);
-    expect(requests[0]?.body?.data).toBeUndefined();
+    expect(requests[0]?.body).toEqual({});
+    expect(requests[0]?.headers.get("content-type")).toContain("application/json");
     expect(requests[0]?.headers.get("authorization")).toBe(`Bearer ${TOKEN}`);
+    expect(requests[1]?.headers.get("content-type")).toBeNull();
+    expect(requests[1]?.body).toBeUndefined();
   });
 
-  it("unpublish posts to the unpublish route, then reads the new rev", async () => {
+  it("unpublish posts to the unpublish route with an empty JSON object, then reads the new rev", async () => {
     const { publisher, requests } = publisherWith([written("draft"), got("draft", "r9")]);
     expect(await publisher.unpublish(REF)).toEqual({ outcome: "done", rev: "r9" });
     expect(requests.map((r) => [r.method, r.url])).toEqual([
@@ -133,6 +145,10 @@ describe("the four writes", () => {
       ["GET", ENTRY_URL],
     ]);
     expect(requests[0]?.headers.get("authorization")).toBe(`Bearer ${TOKEN}`);
+    expect(requests[0]?.body).toEqual({});
+    expect(requests[0]?.headers.get("content-type")).toContain("application/json");
+    expect(requests[1]?.headers.get("content-type")).toBeNull();
+    expect(requests[1]?.body).toBeUndefined();
   });
 
   it("uses the events collection and encodes the entry id", async () => {

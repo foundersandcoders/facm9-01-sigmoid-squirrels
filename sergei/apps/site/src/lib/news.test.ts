@@ -323,6 +323,25 @@ describe("buildArticleView", () => {
     expect(view?.body).toBe(body);
   });
 
+  it("carries the summary, trimmed, as the standfirst", () => {
+    const view = buildArticleView(article("s", { summary: "  Fair summary  " }), noTerms, london);
+    expect(view?.summary).toBe("Fair summary");
+  });
+
+  it.each([
+    ["missing", undefined],
+    ["empty", ""],
+    ["blank", "   "],
+    ["an object", { nope: true }],
+    ["an array", ["x"]],
+    ["a number", 12],
+  ])("has a null summary when the summary is %s", (_label, value) => {
+    const entry = article("s", value === undefined ? {} : { summary: value });
+    const view = buildArticleView(entry, noTerms, london);
+    expect(view).not.toBeNull();
+    expect(view?.summary).toBeNull();
+  });
+
   it("formats the article date for New York", () => {
     const entry = article("late", { happened_at: "2027-06-25T23:30:00Z" });
     const view = buildArticleView(entry, noTerms, newYork);

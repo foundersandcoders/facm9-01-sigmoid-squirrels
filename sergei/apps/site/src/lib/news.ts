@@ -59,6 +59,8 @@ export interface ArticleView {
   slug: string;
   href: string;
   title: string;
+  /** The standfirst; null when missing or blank. */
+  summary: string | null;
   date: string | null;
   dateText: string | null;
   updated: { at: string; text: string } | null;
@@ -269,6 +271,7 @@ export function buildArticleView(
     slug: parsed.slug,
     href: articleHref(parsed.slug),
     title: parsed.title,
+    summary: text(entry.data.summary),
     date: parsed.date === null ? null : parsed.date.toISOString(),
     dateText: parsed.date === null ? null : format.format(parsed.date),
     updated: updatedNote(entry.data, format),

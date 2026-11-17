@@ -267,7 +267,7 @@ beforeAll(async () => {
 
   const bypass = await fetch(`${site()}/_emdash/api/setup/dev-bypass?token=1`, {
     method: "POST",
-    headers: { "X-EmDash-Request": "1" },
+    headers: { "X-EmDash-Request": "1", Origin: site() },
   });
   const bypassBody = (await bypass.json().catch(() => null)) as { data?: { token?: unknown }; error?: { code?: unknown } } | null;
   const issued = bypassBody?.data?.token;
