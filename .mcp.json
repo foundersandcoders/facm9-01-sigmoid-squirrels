@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "playwright": {
+      "command": "npx",
+      "args": ["@playwright/mcp@latest", "--headless", "--isolated"]
+    },
+    "playwright-mobile": {
+      "command": "/opt/homebrew/opt/node@24/bin/npx",
+      "args": ["@playwright/mcp@latest", "--headless", "--isolated", "--device", "iPhone 15"]
+    }
+  }
+}
